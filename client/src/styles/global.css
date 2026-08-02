@@ -90,7 +90,7 @@
    11px, so a heading never competes with a label for attention */
 .sec-title{font-weight:700}
 
-html,body{height:100%;background:var(--bg);overflow:hidden;-webkit-text-size-adjust:100%}
+html,body{height:100%;background:var(--bg);overflow:hidden;-webkit-text-size-adjust:100%;overscroll-behavior:none}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
   /* the stagger sets opacity:0 and relies on the animation to reveal it —
@@ -99,7 +99,11 @@ html,body{height:100%;background:var(--bg);overflow:hidden;-webkit-text-size-adj
 }
 body{font-family:var(--fb);color:var(--t1);-webkit-tap-highlight-color:transparent}
 #root{height:100%}
-#app{max-width:430px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;position:relative}
+/* Pinned to the viewport edges instead of sized with height units. 100dvh is
+   unreliable in an iOS home-screen app — it left a dead strip under the nav —
+   whereas inset:0 on a fixed element is exactly the viewport by definition.
+   margin:auto with left/right 0 still centres it on wide screens. */
+#app{position:fixed;inset:0;max-width:430px;margin:0 auto;display:flex;flex-direction:column;overflow:hidden}
 button,input,select,textarea{font:inherit}
 button{appearance:none;-webkit-appearance:none}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -147,16 +151,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* ── MAIN SCROLL ── */
 main{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
 main::-webkit-scrollbar{width:0;height:0}
-.pane{padding:14px 16px 112px;animation:fadeUp 220ms var(--ease) both}
+.pane{padding:14px 16px 24px;animation:fadeUp 220ms var(--ease) both}
 @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 
 /* ── BOTTOM NAV ── */
+/* A flex child of #app, not a fixed overlay: it can no longer drift away from
+   the bottom edge, and the scroll area no longer needs padding to clear it. */
 .bnav{
-  position:fixed;bottom:0;left:50%;transform:translateX(-50%);
-  width:100%;max-width:430px;z-index:200;
-  background:rgba(10,10,10,0.96);border-top:1px solid var(--sep);
+  flex-shrink:0;z-index:200;
+  background:var(--s-0);border-top:1px solid var(--line);
   display:flex;padding-bottom:env(safe-area-inset-bottom,0px);
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 }
 .nb{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:52px;padding:var(--sp-2) 2px;cursor:pointer;border:none;background:transparent;gap:4px;position:relative;transition:opacity 150ms}
 .nb:active{opacity:0.6}
@@ -719,7 +723,7 @@ main::-webkit-scrollbar{width:0;height:0}
 .rec-desc{font-family:var(--fb);font-size:11px;font-weight:300;color:var(--t3);margin-top:4px;line-height:1.4}
 
 /* ── TOAST ── */
-.toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%) translateY(6px);background:var(--card2);border:1px solid var(--sep);border-radius:var(--r-pill);padding:9px 18px;font-family:var(--fc);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#fff;z-index:999;opacity:0;pointer-events:none;transition:all 250ms var(--ease);white-space:nowrap}
+.toast{position:absolute;bottom:calc(66px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%) translateY(6px);background:var(--card2);border:1px solid var(--sep);border-radius:var(--r-pill);padding:9px 18px;font-family:var(--fc);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#fff;z-index:999;opacity:0;pointer-events:none;transition:all 250ms var(--ease);white-space:nowrap}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.ok{background:var(--green);color:#000}
 .toast.pr{background:var(--acc);color:#000}
@@ -766,7 +770,7 @@ main::-webkit-scrollbar{width:0;height:0}
 .cal-error{font-family:var(--fb);font-size:11px;color:var(--red);margin-bottom:8px}
 
 /* ── LOGIN / SETUP ── */
-.auth{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:var(--sp-5);background:var(--s-0)}
+.auth{position:fixed;inset:0;overflow-y:auto;display:flex;align-items:center;justify-content:center;padding:var(--sp-5);background:var(--s-0)}
 .auth-card{width:100%;max-width:400px}
 .auth-brand{font-family:var(--f-display);font-weight:800;font-size:var(--t-11);letter-spacing:var(--ls-label);text-transform:uppercase;color:var(--acc)}
 .auth-title{font-family:var(--f-display);font-weight:800;font-size:var(--t-44);line-height:var(--lh-tight);letter-spacing:var(--ls-display);color:var(--ink-1);margin:var(--sp-1) 0 var(--sp-3)}
@@ -784,7 +788,7 @@ main::-webkit-scrollbar{width:0;height:0}
 .user-menu-head{display:flex;align-items:center;gap:9px;padding:9px 10px}
 
 /* ── LOADING ── */
-.boot{height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+.boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
 .boot-name{font-family:var(--fn);font-size:40px;color:var(--acc);letter-spacing:0.04em}
 .boot-sub{font-family:var(--fc);font-size:11px;font-weight:600;letter-spacing:0.2em;text-transform:uppercase;color:var(--t4)}
 
