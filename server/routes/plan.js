@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getUser, setPlan, setWeek, getPlan, getWeek, getPlanDefaults } from '../db.js';
-import { planDays, weekSchedule } from '../validate.js';
+import { planDays, weekSchedule } from '../../shared/validate.js';
 
 const r = Router();
 

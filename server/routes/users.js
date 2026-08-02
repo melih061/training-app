@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db, getUser, setPlan, setPlanDefaults, setWeek } from '../db.js';
-import { MELIH_DAYS, MELIH_WEEK } from '../seed-data.js';
-import { BadRequest, hexColor, macros as macrosOf, name as cleanName, num } from '../validate.js';
+import { MELIH_DAYS, MELIH_WEEK } from '../../shared/seed-data.js';
+import { BadRequest, hexColor, macros as macrosOf, name as cleanName, num } from '../../shared/validate.js';
 import { setUserPassword } from '../auth.js';
 
 const r = Router();

@@ -13,7 +13,10 @@ createRoot(document.getElementById('root')).render(
    service worker fight over module reloads. */
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(err => {
+    // BASE_URL is "/" for the server build and "/<repo>/" on GitHub Pages;
+    // hardcoding "/" would register the worker outside its own scope there
+    const base = import.meta.env.BASE_URL;
+    navigator.serviceWorker.register(`${base}sw.js`, { scope: base }).catch(err => {
       console.warn('Service Worker nicht registriert:', err.message);
     });
   });

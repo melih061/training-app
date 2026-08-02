@@ -15,7 +15,7 @@
  */
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { db } from './db.js';
-import { BadRequest } from './validate.js';
+import { BadRequest } from '../shared/validate.js';
 
 export const COOKIE = 'ta_session';
 const SESSION_DAYS = 90;

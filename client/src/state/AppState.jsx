@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { api, onOutboxChange } from '../api.js';
+import { api, IS_LOCAL, onOutboxChange } from '../api.js';
 
 const todayISO = () => new Date().toLocaleDateString('sv-SE');
 
@@ -59,7 +59,8 @@ export function AppStateProvider({ children }) {
       setAuth({ checked: true, user: me.user, setupRequired: me.setupRequired, profiles: me.profiles ?? [] });
       if (me.user) {
         setUserId(me.user.id);
-        setUsers([me.user]);
+        // no accounts in the static build, so all local profiles are listed
+        setUsers(IS_LOCAL ? await api.users() : [me.user]);
         await loadState(me.user.id);
       } else {
         setUserId(null); setUsers(null); setState(null);
@@ -74,6 +75,18 @@ export function AppStateProvider({ children }) {
 
   useEffect(() => { bootstrap(); }, [bootstrap]);
 
+  /* Static build only: profiles are not accounts, so switching is just a
+     pointer change on this device. */
+  const switchUser = useCallback(async id => {
+    setLoading(true);
+    try {
+      await api.switchUser(id);
+      setUserId(id);
+      await loadState(id);
+      setAuth(a => ({ ...a, user: (users ?? []).find(u => u.id === id) ?? a.user }));
+    } catch (e) { onError(e); } finally { setLoading(false); }
+  }, [users, loadState, onError]);
+
   const logout = useCallback(async () => {
     try { await api.logout(); } catch { /* signing out locally regardless */ }
     localStorage.removeItem('ta_outbox');
@@ -86,7 +99,8 @@ export function AppStateProvider({ children }) {
   const createUser = useCallback(async (name, color, password) => {
     try {
       const u = await api.createUser(name, color, password);
-      showToast(`Profil „${u.name}" angelegt — mit diesem Namen anmelden`, 'ok');
+      if (IS_LOCAL) { setUsers(await api.users()); await switchUser(u.id); }
+      showToast(IS_LOCAL ? `Profil „${u.name}" angelegt` : `Profil „${u.name}" angelegt — mit diesem Namen anmelden`, 'ok');
       return u;
     } catch (e) { onError(e); return null; }
   }, [onError, showToast]);
@@ -245,11 +259,11 @@ export function AppStateProvider({ children }) {
 
   const value = useMemo(() => ({
     users, userId, state, loading, toast, pending, online, auth,
-    bootstrap, logout, createUser, updateProfile, deleteUser, refresh,
+    bootstrap, logout, switchUser, createUser, updateProfile, deleteUser, refresh,
     logSet, undoSet, saveNote, savePlan, saveWeek, addWeight, setHabit, addSession, importBackup,
     showToast,
   }), [users, userId, state, loading, toast, pending, online, auth,
-    bootstrap, logout, createUser, updateProfile, deleteUser, refresh,
+    bootstrap, logout, switchUser, createUser, updateProfile, deleteUser, refresh,
     logSet, undoSet, saveNote, savePlan, saveWeek, addWeight, setHabit, addSession, importBackup, showToast]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

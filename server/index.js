@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedIfEmpty } from './db.js';
-import { BadRequest } from './validate.js';
+import { BadRequest } from '../shared/validate.js';
 import { attachUser, requireAuth, requireOwnProfile, purgeExpiredSessions, anyPasswordSet } from './auth.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';

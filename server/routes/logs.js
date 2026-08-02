@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db, getUser, getPlan, getStreak, todayISO } from '../db.js';
-import { BadRequest, num, requireISODate, isValidISODate } from '../validate.js';
+import { BadRequest, num, requireISODate, isValidISODate } from '../../shared/validate.js';
 
 const r = Router();
 

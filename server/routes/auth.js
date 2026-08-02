@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db.js';
-import { BadRequest } from '../validate.js';
+import { BadRequest } from '../../shared/validate.js';
 import {
   anyPasswordSet, checkRateLimit, clearAttempts, clearSessionCookie, createSession,
   destroySession, noteFailedAttempt, rateLimitKey, setSessionCookie, setUserPassword,

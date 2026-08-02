@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {
   acuteChronicRatio, epley1RM, groupExerciseSessions, isE1RMReliable, linreg,
   personalRecords, repRangeSplit, strengthIndex, summariseExercise,
-} from '../analytics.js';
-import { inferMuscle, muscleOf } from '../muscles.js';
+} from '../../shared/analytics.js';
+import { inferMuscle, muscleOf } from '../../shared/muscles.js';
 
 let pass = 0, fail = 0;
 function t(label, fn) {

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db, getUser, getPlan, setPlan, getWeek, setWeek, getLogsGrouped, getHabitsMap } from '../db.js';
 import { publicUser } from './users.js';
-import { isValidISODate, planDays, weekSchedule } from '../validate.js';
+import { isValidISODate, planDays, weekSchedule } from '../../shared/validate.js';
 
 const r = Router();
 

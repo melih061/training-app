@@ -10,6 +10,13 @@
  * destructive calls (undo, plan edits, deletes) are never queued — replaying
  * those out of order could remove the wrong row. */
 
+import { localApi } from './local/localApi.js';
+
+/* The static GitHub Pages build has no backend, so every call is served from
+   localStorage instead. Switched at build time by VITE_LOCAL=1 — nothing in
+   the components changes, both implementations expose the same methods. */
+export const IS_LOCAL = import.meta.env.VITE_LOCAL === '1';
+
 const OUTBOX_KEY = 'ta_outbox';
 
 const isOffline = err =>
@@ -77,7 +84,8 @@ async function queued(path, opts) {
 
 let flushing = false;
 export async function flush() {
-  if (flushing || !navigator.onLine) return;
+  // the static build writes straight to localStorage, so nothing ever queues
+  if (IS_LOCAL || flushing || !navigator.onLine) return;
   const items = readOutbox();
   if (!items.length) return;
   flushing = true;
@@ -104,7 +112,7 @@ if (typeof window !== 'undefined') {
   flush();
 }
 
-export const api = {
+const serverApi = {
   me: () => req('/auth/me'),
   login: (name, password) => req('/auth/login', { method: 'POST', body: { name, password } }),
   logout: () => req('/auth/logout', { method: 'POST' }),
@@ -143,8 +151,10 @@ export const api = {
   calendar: (id, month) => req(`/users/${id}/calendar?month=${month}`),
   importBackup: (id, data) => req(`/users/${id}/import`, { method: 'POST', body: data }),
   async exportBlob(id) {
-    const res = await fetch(`/api/users/${id}/export`);
+    const res = await fetch(`/api/users/${id}/export`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error('Export fehlgeschlagen');
     return res.blob();
   },
 };
+
+export const api = IS_LOCAL ? localApi : serverApi;

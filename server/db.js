@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SEED_USERS } from './seed-data.js';
+import { SEED_USERS } from '../shared/seed-data.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /* DATA_DIR points at the mounted volume when deployed — the database must live

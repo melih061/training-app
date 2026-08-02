@@ -6,15 +6,36 @@
  *
  * Bump CACHE when the shell changes; old caches are dropped on activate. */
 
-const CACHE = 'training-shell-v1';
-const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
+const CACHE = 'training-shell-v2';
+/* The app is served from "/" by the Node server but from "/<repo>/" on GitHub
+   Pages, so every path is derived from the worker's own scope rather than
+   hardcoded — absolute "/" paths would cache the wrong URLs there. */
+const BASE = new URL(self.registration.scope).pathname;
+const SHELL = [BASE, BASE + 'manifest.webmanifest', BASE + 'icon-192.png',
+  BASE + 'icon-512.png', BASE + 'apple-touch-icon.png'];
+
+/* Vite hashes the bundle filenames, so they cannot be listed here. On the first
+   visit the page fetches its own assets before this worker takes control, which
+   left them uncached and the app blank offline until the second visit. So the
+   worker reads index.html itself and precaches whatever it references. */
+async function precache() {
+  const cache = await caches.open(CACHE);
+  await cache.addAll(SHELL);
+  try {
+    const res = await fetch(BASE, { cache: 'reload' });
+    const html = await res.text();
+    const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+      .map(m => m[1])
+      .filter(u => u.includes('/assets/'))
+      .map(u => new URL(u, self.location.origin + BASE).href);
+    if (assets.length) await cache.addAll(assets);
+  } catch {
+    // offline during install: the runtime cache picks them up on the next load
+  }
+}
 
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then(c => c.addAll(SHELL))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(precache().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
@@ -53,7 +74,7 @@ self.addEventListener('fetch', event => {
 
   /* Navigations always resolve to the cached shell when offline. */
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('/')));
+    event.respondWith(fetch(request).catch(() => caches.match(BASE)));
     return;
   }
 

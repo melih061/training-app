@@ -1,0 +1,61 @@
+name: Deploy to GitHub Pages
+
+# Builds the browser-only variant (VITE_LOCAL=1) and publishes it. The
+# Node/SQLite backend is not involved — Pages serves static files only.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# let a running deploy finish rather than cancelling it half-published
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # the maths is pure and needs no server, so it guards every deploy
+      - name: Unit tests
+        run: npm run test:unit -w server
+
+      - name: Build static app
+        run: npm run build:static
+        env:
+          # Pages serves from /<repo>/, not the domain root
+          BASE_PATH: /${{ github.event.repository.name }}/
+
+      # index.html doubles as the 404 page so a deep link or a reload on a
+      # sub-path still boots the app instead of showing GitHub's 404
+      - name: Add SPA fallback
+        run: cp client/dist-static/index.html client/dist-static/404.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: client/dist-static
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

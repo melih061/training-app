@@ -3,3 +3,4 @@ server/data/
 client/dist/
 .DS_Store
 *.log
+client/dist-static/
