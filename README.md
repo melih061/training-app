@@ -1,6 +1,6 @@
 # Training App
 
-Trainings-, Ernährungs- und Fortschritts-Tracker als Full-Stack-App (Backend + Frontend), portiert aus `MELIH-v18.html`. Mehrere Profile ohne Login (Melih & Sylav vorinstalliert), Daten liegen zentral im Backend statt im Browser-localStorage.
+Trainings-, Ernährungs- und Fortschritts-Tracker als Full-Stack-App (Backend + Frontend), in zwei Varianten: als Full-Stack-App mit Anmeldung und zentraler Datenbank, oder als reine Browser-Version für GitHub Pages, die alle Daten lokal im Gerät speichert.
 
 ## Stack
 
@@ -15,7 +15,7 @@ npm install
 npm run dev
 ```
 
-Startet Backend (`http://localhost:3001`) und Frontend (`http://localhost:5173`) parallel. Die SQLite-Datenbank wird beim ersten Start automatisch unter `server/data/training.db` angelegt und mit den Standardplänen für „Melih“ und „Sylav“ befüllt.
+Startet Backend (`http://localhost:3001`) und Frontend (`http://localhost:5173`) parallel. Die SQLite-Datenbank wird beim ersten Start automatisch unter `server/data/training.db` angelegt und mit zwei Standardprofilen befüllt.
 
 Für Produktion:
 
@@ -108,7 +108,7 @@ npm run test    # API-Regressionstests gegen http://localhost:3001
 
 ```bash
 npm run start                                     # Server muss laufen
-TEST_LOGIN_NAME=Melih TEST_LOGIN_PASSWORD=… npm test
+TEST_LOGIN_NAME="Profil 1" TEST_LOGIN_PASSWORD=… npm test
 ```
 
 Vier Suites (214 Prüfungen):
@@ -137,7 +137,7 @@ Ohne gesetzte Zugangsdaten überspringen sie sich mit einem Hinweis statt fehlzu
 
 ## Profile
 
-Beim Start ist kein Login nötig — oben rechts im Header lässt sich per Profil-Pill zwischen bestehenden Profilen wechseln oder ein neues anlegen (startet mit dem Melih-Standardplan als Vorlage, danach frei editierbar).
+Beim Start ist kein Login nötig — oben rechts im Header lässt sich per Profil-Pill zwischen bestehenden Profilen wechseln oder ein neues anlegen (startet mit dem ersten Plan als Vorlage, danach frei editierbar).
 
 Ein Tipp auf den Namen im Header (oder „Profil bearbeiten" im Profil-Menü) öffnet den Profil-Editor: Name, Untertitel, Akzentfarbe, Start-/Zielgewicht und Tages-Makros. Der Editor rechnet die Makros gegen das Kalorienziel und meldet Abweichungen. Profile lassen sich dort auch löschen — das letzte bleibt bestehen.
 

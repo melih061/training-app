@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'public');
 
 const BG = [11, 13, 15, 255];       // matches --s-0
-const FG = [200, 255, 0, 255];      // Melih's lime accent
+const FG = [200, 255, 0, 255];      // lime accent
 
 /* ── minimal PNG writer ───────────────────────────────────────────────── */
 const CRC_TABLE = (() => {

@@ -124,7 +124,7 @@ function importV1(userId, data) {
   }
 }
 
-/* accepts the v18 localStorage backup (melih-training-backup-v18.json) and our own export format */
+/* accepts the v18 localStorage backup (training-backup-v18.json) and our own export format */
 r.post('/:id/import', (req, res) => {
   const user = getUser(req.params.id);
   if (!user) return res.status(404).json({ error: 'user nicht gefunden' });

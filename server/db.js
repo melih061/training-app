@@ -116,7 +116,7 @@ if (!userColumns.has('password_hash')) {
   db.exec('ALTER TABLE users ADD COLUMN password_salt TEXT');
 }
 /* The name is the login identifier, so it has to be unique. Collated NOCASE so
-   "melih" and "Melih" cannot both exist. */
+   "anna" and "Anna" cannot both exist. */
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name_unique ON users(name COLLATE NOCASE)');
 
 /* ── helpers ── */

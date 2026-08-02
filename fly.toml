@@ -7,7 +7,7 @@
 # The volume is what keeps the database across deploys — without it every
 # release starts from an empty database.
 
-app = "melih-training"
+app = "training-app"
 primary_region = "fra"
 
 [build]

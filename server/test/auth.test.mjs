@@ -52,7 +52,7 @@ const seedName = process.env.TEST_LOGIN_NAME;
 const seedPw = process.env.TEST_LOGIN_PASSWORD;
 if (!seedName || !seedPw) {
   console.log('\n  Übersprungen: TEST_LOGIN_NAME und TEST_LOGIN_PASSWORD setzen, z. B.');
-  console.log('  TEST_LOGIN_NAME=Melih TEST_LOGIN_PASSWORD=… npm run test:auth -w server\n');
+  console.log('  TEST_LOGIN_NAME="Profil 1" TEST_LOGIN_PASSWORD=… npm run test:auth -w server\n');
   process.exit(0);
 }
 

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db, getUser, setPlan, setPlanDefaults, setWeek } from '../db.js';
-import { MELIH_DAYS, MELIH_WEEK } from '../../shared/seed-data.js';
+import { PLAN_A_DAYS, PLAN_A_WEEK } from '../../shared/seed-data.js';
 import { BadRequest, hexColor, macros as macrosOf, name as cleanName, num } from '../../shared/validate.js';
 import { setUserPassword } from '../auth.js';
 
@@ -40,9 +40,9 @@ r.post('/', (req, res) => {
   ).run(name, color, 'Eigener Plan', JSON.stringify(DEFAULT_MACROS), Date.now());
   setUserPassword(id, password);
   // new profiles start from the proven template plan; fully editable afterwards
-  setPlan(id, MELIH_DAYS);
-  setPlanDefaults(id, MELIH_DAYS);
-  setWeek(id, MELIH_WEEK);
+  setPlan(id, PLAN_A_DAYS);
+  setPlanDefaults(id, PLAN_A_DAYS);
+  setWeek(id, PLAN_A_WEEK);
   res.status(201).json(publicUser(getUser(id)));
 });
 

@@ -5,7 +5,7 @@ import { api } from '../api.js';
  *
  * The name is a free-text field rather than a list of profiles: showing the
  * existing names would tell anyone who finds the URL exactly which accounts to
- * attack. Matching is case-insensitive, so "melih" works. */
+ * attack. Matching is case-insensitive, so "anna" matches "Anna". */
 export default function Login({ profiles, setupRequired, onSignedIn }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');

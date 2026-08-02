@@ -1,8 +1,8 @@
-// Seed plans extracted from MELIH-v18.html and SYLAV-v1.html.
+// Seed plans extracted from the original HTML prototypes.
 // Day objects keep the v18 shape (id, name, abbr, focus, color, colorBg, grad, sets, mins, exercises)
 // so the client can render them without translation.
 
-export const MELIH_DAYS = [
+export const PLAN_A_DAYS = [
   {
     id: 'pullA', name: 'PULL A', abbr: 'PA', focus: 'Rücken Breite & V-Taper',
     color: '#3B9EFF', colorBg: 'rgba(59,158,255,0.12)',
@@ -65,12 +65,12 @@ export const MELIH_DAYS = [
   },
 ];
 
-export const MELIH_WEEK = [
+export const PLAN_A_WEEK = [
   { dow: 1, id: 'pullA' }, { dow: 2, id: 'pushA' }, { dow: 3, id: 'cardio' },
   { dow: 4, id: 'pullB' }, { dow: 5, id: 'pushB' }, { dow: 6, id: 'cardio' }, { dow: 0, id: 'rest' },
 ];
 
-export const SYLAV_DAYS = [
+export const PLAN_B_DAYS = [
   {
     id: 'poA', name: 'PO POWER', abbr: 'Po A', focus: 'Glutes Dominant + Core',
     color: '#FF2D87', colorBg: 'rgba(255,45,135,0.12)',
@@ -132,24 +132,28 @@ export const SYLAV_DAYS = [
   },
 ];
 
-export const SYLAV_WEEK = [
+export const PLAN_B_WEEK = [
   { dow: 1, id: 'poA' }, { dow: 2, id: 'coreA' }, { dow: 3, id: 'rest' },
   { dow: 4, id: 'poB' }, { dow: 5, id: 'coreB' }, { dow: 6, id: 'cardio' }, { dow: 0, id: 'rest' },
 ];
 
+/* Starting profiles. Deliberately impersonal: this file is public, so it holds
+   no real names, body weights or calorie targets. Rename the profile and set
+   your own values in the app under Profil bearbeiten — those live only in your
+   own browser (static build) or database (server build), never in the repo. */
 export const SEED_USERS = [
   {
-    name: 'Melih', color: '#C8FF00',
-    startWeight: 94, goalWeight: 86,
-    macros: { kcal: 2100, prot: 195, carb: 220, fat: 60 },
-    subtitle: '4er Split · Body Recomp',
-    days: MELIH_DAYS, week: MELIH_WEEK,
+    name: 'Profil 1', color: '#C8FF00',
+    startWeight: null, goalWeight: null,
+    macros: { kcal: 2200, prot: 170, carb: 230, fat: 65 },
+    subtitle: '4er Split · Push/Pull',
+    days: PLAN_A_DAYS, week: PLAN_A_WEEK,
   },
   {
-    name: 'Sylav', color: '#FF2D87',
+    name: 'Profil 2', color: '#FF2D87',
     startWeight: null, goalWeight: null,
-    macros: { kcal: 1800, prot: 120, carb: 180, fat: 55 },
+    macros: { kcal: 1900, prot: 130, carb: 190, fat: 60 },
     subtitle: 'Glutes · Core · Toning',
-    days: SYLAV_DAYS, week: SYLAV_WEEK,
+    days: PLAN_B_DAYS, week: PLAN_B_WEEK,
   },
 ];
