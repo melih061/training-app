@@ -1,0 +1,50 @@
+# Fly.io deployment. Rename `app` to something unique before the first deploy.
+#
+#   fly launch --no-deploy --copy-config
+#   fly volumes create training_data --size 1 --region fra
+#   fly deploy
+#
+# The volume is what keeps the database across deploys — without it every
+# release starts from an empty database.
+
+app = "melih-training"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  DATA_DIR = "/data"
+
+[[mounts]]
+  source = "training_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true              # the session cookie is Secure-only over HTTPS
+  # "stop" is documented as billing only the root filesystem while idle;
+  # "suspend" wakes faster but its idle billing is not documented, and this app
+  # cold-starts in about a second, so the cheaper option wins
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+# SQLite tolerates exactly one writer, so this must never scale past one machine.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+[checks.health]
+  type = "http"
+  port = 8080
+  path = "/api/health"
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "10s"
