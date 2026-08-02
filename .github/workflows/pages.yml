@@ -29,10 +29,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      # npm install, not npm ci: the lockfile was generated on macOS and npm
-      # omits other platforms' optional binaries, so `npm ci` on Linux leaves
-      # rollup without its native module and the build dies with MODULE_NOT_FOUND
-      - run: npm install --no-audit --no-fund
+      # rollup's platform binaries are declared explicitly in client/package.json
+      # because npm records only the host platform's in the lockfile (npm/cli#4828)
+      - run: npm ci --no-audit --no-fund
 
       # the maths is pure and needs no server, so it guards every deploy
       - name: Unit tests
