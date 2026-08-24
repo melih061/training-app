@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../state/AppState.jsx';
+import { IS_LOCAL } from '../api.js';
 
-/* Account menu. This used to switch freely between profiles; with logins that
-   is gone — a session belongs to one profile, and reaching another means
-   signing in as them. What is left is: edit profile, add an account, sign out. */
+/* Account menu. Two shapes, because the two builds differ:
+   - server build: a session belongs to one profile, so reaching another means
+     signing in as them — edit profile, add an account, sign out.
+   - static build (GitHub Pages): there are no accounts at all, the data lives in
+     this browser. Profiles are just folders on this device, so switching is free
+     and there is nothing to sign out of. */
 export default function UserSwitcher({ onEditProfile }) {
-  const { state, logout, createUser } = useApp();
+  const { state, users, logout, createUser, switchUser } = useApp();
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -30,10 +34,13 @@ export default function UserSwitcher({ onEditProfile }) {
     setError(null);
     const trimmed = name.trim();
     if (!trimmed) return;
-    if (password.length < 8) { setError('Passwort braucht mindestens 8 Zeichen'); return; }
+    // the static build has no accounts, so a password would protect nothing
+    if (!IS_LOCAL && password.length < 8) { setError('Passwort braucht mindestens 8 Zeichen'); return; }
     const created = await createUser(trimmed, randColor(), password);
     if (created) { setName(''); setPassword(''); setAdding(false); setOpen(false); }
   }
+
+  const others = IS_LOCAL ? (users ?? []).filter(u => u.id !== current.id) : [];
 
   return (
     <div style={{ position: 'relative' }} ref={ref}>
@@ -49,10 +56,20 @@ export default function UserSwitcher({ onEditProfile }) {
             </span>
             <div>
               <div className="user-menu-name">{current.name}</div>
-              <div className="user-menu-sub">Angemeldet</div>
+              <div className="user-menu-sub">{IS_LOCAL ? 'Auf diesem Gerät' : 'Angemeldet'}</div>
             </div>
           </div>
           <div className="user-menu-sep" />
+          {others.map(u => (
+            <button key={u.id} className="user-menu-item"
+              onClick={() => { setOpen(false); switchUser(u.id); }}>
+              <span className="user-dot" style={{ background: u.color, width: 22, height: 22 }}>
+                {u.name[0]?.toUpperCase()}
+              </span>
+              <span className="user-menu-name" style={{ color: 'var(--ink-2)' }}>{u.name}</span>
+            </button>
+          ))}
+          {others.length > 0 && <div className="user-menu-sep" />}
           <button className="user-menu-item" onClick={() => { setOpen(false); onEditProfile?.(); }}>
             <span className="user-menu-name" style={{ color: 'var(--ink-2)' }}>Profil bearbeiten</span>
           </button>
@@ -60,21 +77,31 @@ export default function UserSwitcher({ onEditProfile }) {
             <form className="user-add-form" onSubmit={submit}>
               <input className="user-add-input" autoFocus value={name} maxLength={40}
                 onChange={e => setName(e.target.value)} placeholder="Name" autoCapitalize="none" />
-              <input className="user-add-input" type="password" value={password}
-                onChange={e => setPassword(e.target.value)} placeholder="Passwort (min. 8)"
-                autoComplete="new-password" />
+              {!IS_LOCAL && (
+                <input className="user-add-input" type="password" value={password}
+                  onChange={e => setPassword(e.target.value)} placeholder="Passwort (min. 8)"
+                  autoComplete="new-password" />
+              )}
               {error && <div className="auth-error" style={{ margin: 0 }}>{error}</div>}
               <button className="user-add-btn" type="submit">Anlegen</button>
             </form>
           ) : (
             <button className="user-menu-item" onClick={() => setAdding(true)}>
-              <span className="user-menu-name" style={{ color: 'var(--ink-2)' }}>＋ Weiteres Konto</span>
+              <span className="user-menu-name" style={{ color: 'var(--ink-2)' }}>
+                {IS_LOCAL ? '＋ Weiteres Profil' : '＋ Weiteres Konto'}
+              </span>
             </button>
           )}
-          <div className="user-menu-sep" />
-          <button className="user-menu-item" onClick={logout}>
-            <span className="user-menu-name" style={{ color: 'var(--bad)' }}>Abmelden</span>
-          </button>
+          {/* No sign-out in the static build: there is no session, and signing
+              out would strand the app on a login screen it cannot serve. */}
+          {!IS_LOCAL && (
+            <>
+              <div className="user-menu-sep" />
+              <button className="user-menu-item" onClick={logout}>
+                <span className="user-menu-name" style={{ color: 'var(--bad)' }}>Abmelden</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -237,16 +237,19 @@ export function AppStateProvider({ children }) {
     } catch (e) { onError(e); return null; }
   }, [userId, onError, showToast]);
 
-  /* Deleting your own profile ends the session — there is nothing left to
-     show, so the app returns to the login screen. */
+  /* Server build: deleting your own profile ends the session — there is nothing
+     left to show, so the app returns to the login screen.
+     Static build: there is no session and no login screen to return to, and the
+     local store has already picked the next profile, so just re-read it. */
   const deleteUser = useCallback(async id => {
     try {
       await api.deleteUser(id);
       showToast('Profil gelöscht', 'ok');
-      await logout();
+      if (IS_LOCAL) await bootstrap();
+      else await logout();
       return true;
     } catch (e) { onError(e); return false; }
-  }, [logout, onError, showToast]);
+  }, [bootstrap, logout, onError, showToast]);
 
   const importBackup = useCallback(async data => {
     try {
