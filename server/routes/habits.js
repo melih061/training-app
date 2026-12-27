@@ -1,17 +1,15 @@
 import { Router } from 'express';
 import { db, getUser, todayISO } from '../db.js';
-import { BadRequest, requireISODate } from '../../shared/validate.js';
+import { BadRequest, HABIT_KEYS, maxAllowedDateISO, requireISODate } from '../../shared/validate.js';
 
 const r = Router();
-
-/* Fixed set — an open key column let typos pile up rows nothing ever reads. */
-export const HABIT_KEYS = ['protein', 'steps', 'water', 'sleep', 'recovery'];
+export { HABIT_KEYS };
 
 r.put('/:id/habits/:date', (req, res) => {
   const user = getUser(req.params.id);
-  if (!user) return res.status(404).json({ error: 'user nicht gefunden' });
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
   const date = requireISODate(req.params.date);
-  if (date > todayISO()) throw new BadRequest('Datum darf nicht in der Zukunft liegen');
+  if (date > maxAllowedDateISO(todayISO())) throw new BadRequest('Datum darf nicht in der Zukunft liegen');
   const key = String(req.body?.key ?? '').trim();
   if (!HABIT_KEYS.includes(key)) throw new BadRequest(`unbekannter Habit "${key}"`);
   const value = !!req.body?.value;

@@ -1,206 +1,277 @@
-import { useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useApp } from '../../state/AppState.jsx';
+import { computeStrengthPeriodComparison } from '../../../../shared/intelligence.js';
+import { fmtLong, fmtNum } from '../../util.js';
 import LineChart from '../LineChart.jsx';
-import { fmtNum, fmtShort } from '../../util.js';
 
-const STATUS_CLASS = { steigend: 'up', fallend: 'dn', stabil: 'flat', 'zu wenig daten': 'none' };
-const STATUS_LABEL = { steigend: 'Steigend', fallend: 'Fallend', stabil: 'Stabil', 'zu wenig daten': 'Zu wenig Daten' };
-
-const signed = (n, unit = '') => `${n > 0 ? '+' : n < 0 ? '−' : '±'}${Math.abs(n)}${unit}`;
+const STATUS_BADGE = {
+  steigend: { cls: 'ok', label: 'Steigend' },
+  stabil: { cls: 'muted', label: 'Stabil' },
+  fallend: { cls: 'warn', label: 'Leicht rückläufig' },
+  'zu wenig daten': { cls: 'muted', label: 'Im Aufbau' },
+};
 
 export default function StrengthTab({ data }) {
-  const measured = data.exercises.filter(e => e.measuredCount >= 1);
+  const { state } = useApp();
+  const selectId = useId();
+  const exercises = data?.exercises || [];
   const [selectedKey, setSelectedKey] = useState(null);
+  const [periodDays, setPeriodDays] = useState(7);
 
-  const key = e => `${e.dayId}|${e.exerciseId}`;
-  const current = measured.find(e => key(e) === selectedKey) || measured[0];
+  const periodComp = useMemo(
+    () => computeStrengthPeriodComparison({
+      logs: state?.logs,
+      plan: state?.plan,
+      today: state?.today,
+      periodDays,
+    }),
+    [state?.logs, state?.plan, state?.today, periodDays]
+  );
 
-  if (!measured.length) {
+  const fmtVol = v => (v >= 1000 ? `${(v / 1000).toFixed(1).replace('.', ',')} t` : `${fmtNum(v)} kg`);
+
+  useEffect(() => {
+    if (!exercises.length) { setSelectedKey(null); return; }
+    const exists = exercises.some(e => `${e.dayId}|${e.exerciseId}` === selectedKey);
+    if (!exists) setSelectedKey(`${exercises[0].dayId}|${exercises[0].exerciseId}`);
+  }, [exercises, selectedKey]);
+
+  if (!data || !exercises.length) {
     return (
-      <div className="card card-pad empty-state">
-        <div className="empty-title">Noch keine Kraftdaten</div>
-        <div className="empty-copy">
-          Logge Sätze im Workout-Tab. Ab dem zweiten Training einer Übung berechnet die App
-          deinen geschätzten Maximalwert und den Trend.
-        </div>
+      <div className="card">
+        <h2 className="sec-h2">Kraftentwicklung</h2>
+        <p className="card-meta" style={{ marginTop: 4 }}>
+          Sobald du deine ersten Arbeitssätze loggst, erscheinen hier Kraft-Index, e1RM-Verlauf und Trends.
+        </p>
       </div>
     );
   }
 
-  const idx = data.index;
-  const valueOf = s => {
-    if (current.metricKind === 'e1rm') return s.e1rm;
-    if (current.metricKind === 'topWeight') return s.topWeight > 0 ? s.topWeight : null;
-    if (current.metricKind === 'reps') return s.maxReps > 0 ? s.maxReps : null;
-    return null;
-  };
-  const chartPoints = current.sessions
-    .map(s => ({ x: s.date, y: valueOf(s) }))
+  const ex = exercises.find(e => `${e.dayId}|${e.exerciseId}` === selectedKey) || exercises[0];
+  const badge = STATUS_BADGE[ex.status] || STATUS_BADGE['zu wenig daten'];
+  const chartPts = ex.sessions
+    .map(s => ({
+      x: s.date,
+      y: ex.metricKind === 'e1rm' ? s.e1rm : ex.metricKind === 'topWeight' ? s.topWeight : s.maxReps,
+    }))
     .filter(p => p.y != null);
 
+  // Align displayed slope with the status badge (both use recentSlopePerWeek when available)
+  const shownSlope = ex.recentSlopePerWeek ?? ex.slopePerWeek;
+  const attention = [
+    ...(data.highlights?.stalled || []).map(e => ({ ...e, reason: `Kein neuer Bestwert seit ${e.weeksSinceBest} Wochen` })),
+    ...(data.highlights?.falling || []).map(e => ({ ...e, reason: `Trend ${e.recentSlopePerWeek ?? e.slopePerWeek} ${e.unit}/Woche` })),
+  ];
+
   return (
-    <>
-      {/* ── headline ── */}
-      <div className="kpi-hero">
-        <div className="kpi-hero-main">
-          <div className="kpi-hero-lbl">Kraft-Index</div>
-          <div className="kpi-hero-val">{idx.current ?? '–'}</div>
-          <div className="kpi-hero-sub">
-            {idx.current === null
-              ? 'Ab 2 Sessions pro Übung berechenbar'
-              : `${signed(Math.round((idx.current - 100) * 10) / 10, '%')} gegenüber deinem Start · ${idx.exercises} Übungen`}
-          </div>
-        </div>
-        <div className="kpi-hero-side">
-          <div className="kpi-mini"><div className="kpi-mini-val">{idx.improved}</div><div className="kpi-mini-lbl">stärker</div></div>
-          <div className="kpi-mini"><div className="kpi-mini-val">{idx.declined}</div><div className="kpi-mini-lbl">schwächer</div></div>
-        </div>
-      </div>
-
-      <div className="stat-grid">
-        <div className="stat-card"><div className="stat-accent" style={{ background: 'var(--acc)' }} />
-          <div className="stat-val">{fmtNum(Math.round(data.totals.tonnage / 1000))}<span className="stat-unit">t</span></div>
-          <div className="stat-lbl">Bewegt gesamt</div></div>
-        <div className="stat-card"><div className="stat-accent" style={{ background: 'var(--blue)' }} />
-          <div className="stat-val">{data.totals.sets}</div><div className="stat-lbl">Sätze geloggt</div></div>
-        <div className="stat-card"><div className="stat-accent" style={{ background: 'var(--pink)' }} />
-          <div className="stat-val">{data.prCount}</div><div className="stat-lbl">Rekorde</div></div>
-        <div className="stat-card"><div className="stat-accent" style={{ background: 'var(--green)' }} />
-          <div className="stat-val">{data.totals.trainingDays}</div><div className="stat-lbl">Trainingstage</div></div>
-      </div>
-
-      {/* ── per exercise ── */}
-      <div className="sec-hdr"><span className="sec-title">Übung im Detail</span></div>
-      <div className="weight-card">
-        <div className="ex-detail-head">
-          <div>
-            <div className="ex-detail-name" style={{ color: current.color }}>{current.name}</div>
-            <div className="ex-detail-meta">
-              {current.dayName} · {current.muscle} · {current.sessionCount} Sessions
-              {current.kind === 'bodyweight' && ' · Eigengewicht'}
-              {current.metricKind === 'topWeight' && ' · nur Hochwiederholungen'}
+    <div className="desk-2">
+      <div className="stack">
+        {/* Weekly / Monthly Comparison Card */}
+        <section className="card">
+          <div className="card-head" style={{ marginBottom: 10 }}>
+            <div>
+              <h2 className="card-title">Fortschritt ({periodDays === 7 ? '1 Woche' : '1 Monat'})</h2>
+              <div className="card-meta">Vergleich mit {periodDays === 7 ? 'Vorwoche' : 'Vormonat'}</div>
+            </div>
+            <div className="mini-seg" role="group" aria-label="Vergleichszeitraum">
+              <button type="button" className={periodDays === 7 ? 'on' : ''} onClick={() => setPeriodDays(7)}>1 Woche</button>
+              <button type="button" className={periodDays === 30 ? 'on' : ''} onClick={() => setPeriodDays(30)}>1 Monat</button>
             </div>
           </div>
-          <span className={`trend-badge ${STATUS_CLASS[current.status]}`}>{STATUS_LABEL[current.status]}</span>
+
+          <div className="kpi-grid" style={{ marginTop: 0 }}>
+            <div className="kpi-item">
+              <div className="kpi-lbl">Volumen</div>
+              <div className="kpi-val" style={{ fontSize: 18 }}>
+                {periodComp.current.volume >= 1000
+                  ? <>{(periodComp.current.volume / 1000).toFixed(1).replace('.', ',')}<span> t</span></>
+                  : <>{fmtNum(periodComp.current.volume)}<span> kg</span></>}
+              </div>
+              {periodComp.deltas.volumeDeltaPct !== null && (
+                <div className={`period-delta${periodComp.deltas.volumeDeltaPct > 0 ? ' pos' : ''}`}>
+                  {periodComp.deltas.volumeDeltaPct > 0 ? '+' : ''}{periodComp.deltas.volumeDeltaPct}%
+                </div>
+              )}
+            </div>
+            <div className="kpi-item">
+              <div className="kpi-lbl">Arbeitssätze</div>
+              <div className="kpi-val" style={{ fontSize: 18 }}>{periodComp.current.sets}</div>
+              {periodComp.previous.sets > 0 && (
+                <div className={`period-delta${periodComp.deltas.setsDelta > 0 ? ' pos' : ''}`}>
+                  {periodComp.deltas.setsDelta > 0 ? '+' : ''}{periodComp.deltas.setsDelta}
+                </div>
+              )}
+            </div>
+            <div className="kpi-item">
+              <div className="kpi-lbl">Trainingstage</div>
+              <div className="kpi-val" style={{ fontSize: 18 }}>{periodComp.current.trainingDays}</div>
+              {periodComp.previous.trainingDays > 0 && (
+                <div className={`period-delta${periodComp.deltas.daysDelta > 0 ? ' pos' : ''}`}>
+                  {periodComp.deltas.daysDelta > 0 ? '+' : ''}{periodComp.deltas.daysDelta}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {periodComp.exerciseProgress.length > 0 ? (
+            <div className="period-list" style={{ marginTop: 10 }}>
+              {periodComp.exerciseProgress.slice(0, 4).map(ep => (
+                <button
+                  key={`${ep.dayId}|${ep.exId}`}
+                  type="button"
+                  className="period-row"
+                  onClick={() => setSelectedKey(`${ep.dayId}|${ep.exId}`)}
+                >
+                  <span style={{ fontWeight: 500, color: 'var(--ink-1)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {ep.name}
+                  </span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    <span className="card-meta num">
+                      {ep.currentBestE1rm !== null ? `${ep.currentBestE1rm.toLocaleString('de-DE')} kg e1RM` : `${ep.sets} Sätze`}
+                    </span>
+                    {ep.deltaKg !== null && (
+                      <span className={`pill ${ep.deltaKg > 0 ? 'ok' : 'muted'} num`}>
+                        {ep.deltaKg > 0 ? '+' : ''}{ep.deltaKg.toLocaleString('de-DE')} kg
+                      </span>
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="card-meta" style={{ marginTop: 10 }}>
+              Noch keine Arbeitssätze in {periodDays === 7 ? 'den letzten 7 Tagen' : 'den letzten 30 Tagen'} — Vorzeitraum: {fmtVol(periodComp.previous.volume)}.
+            </div>
+          )}
+        </section>
+
+        {/* Compact KPI Bento */}
+        <div className="bento-2">
+          <div className="tile" style={{ minHeight: 92 }}>
+            <div className="card-head" style={{ marginBottom: 2 }}>
+              <h2 className="card-title">Kraft-Index</h2>
+              {data.index.current !== null && (
+                <span className={`pill ${data.index.current >= 100 ? 'ok' : 'muted'} num`}>
+                  {data.index.current >= 100 ? '+' : ''}{(data.index.current - 100).toFixed(1)}%
+                </span>
+              )}
+            </div>
+            <div className="tile-val" style={{ color: 'var(--ink-1)' }}>
+              {data.index.current !== null ? data.index.current : '—'}
+              <span className="tile-unit">Pkt</span>
+            </div>
+            <div className="card-meta">Start = 100 · {data.index.exercises} Übungen</div>
+          </div>
+
+          <div className="tile" style={{ minHeight: 92 }}>
+            <div className="card-head" style={{ marginBottom: 2 }}>
+              <h2 className="card-title">Gesamt</h2>
+              <span className="pill info num">{data.prCount} PRs</span>
+            </div>
+            <div className="tile-val" style={{ color: 'var(--ink-1)' }}>
+              {fmtNum(data.totals.sets)}
+              <span className="tile-unit">Sätze</span>
+            </div>
+            <div className="card-meta">{data.totals.trainingDays} Trainingstage</div>
+          </div>
         </div>
 
-        <div className="ex-detail-grid">
-          <div className="edg">
-            <div className="edg-val">{current.last ? current.last.value : '–'}<span className="edg-unit">{current.unit}</span></div>
-            <div className="edg-lbl">Aktuell ({current.metricLabel})</div>
+        {/* Exercise Selector & Detail Chart */}
+        <section className="card">
+          <div className="card-head">
+            <label htmlFor={selectId} className="card-title">Übung im Detail</label>
+            <span className={`pill ${badge.cls}`}>{badge.label}</span>
           </div>
-          <div className="edg">
-            <div className="edg-val">{current.best ? current.best.value : '–'}<span className="edg-unit">{current.unit}</span></div>
-            <div className="edg-lbl">Bestwert</div>
-          </div>
-          <div className="edg">
-            <div className={`edg-val ${current.delta > 0 ? 'pos' : current.delta < 0 ? 'neg' : ''}`}>
-              {current.delta === null ? '–' : signed(current.delta)}<span className="edg-unit">{current.unit}</span>
-            </div>
-            <div className="edg-lbl">Seit Start</div>
-          </div>
-          <div className="edg">
-            <div className={`edg-val ${current.slopePerWeek > 0 ? 'pos' : current.slopePerWeek < 0 ? 'neg' : ''}`}>
-              {current.slopePerWeek === null ? '–' : signed(current.slopePerWeek)}<span className="edg-unit">{current.unit}/Wo</span>
-            </div>
-            <div className="edg-lbl">Trend</div>
-          </div>
-        </div>
 
-        <LineChart points={chartPoints} color={current.color} unit={current.unit} />
-        {/* the chart now carries its own axis labels — the caption states only
-            what the axes cannot: how well the trend line actually fits */}
-        {chartPoints.length > 1 && current.r2 !== null && (
-          <div className="chart-cap">
-            <span>{current.deltaPct !== null && `${signed(current.deltaPct, '%')} über den Zeitraum`}</span>
-            <span>Trendtreue {Math.round(current.r2 * 100)}%</span>
-          </div>
-        )}
-
-        {current.plateau && (
-          <div className="insight warn">
-            Seit {current.weeksSinceBest} Wochen kein neuer Bestwert. Erwäge Deload, Übungswechsel
-            oder eine Wiederholung im unteren Rep-Bereich mit mehr Gewicht.
-          </div>
-        )}
-        {current.best?.set && (
-          <div className="insight">
-            Bester Satz: <b>{current.best.set.kg} kg × {current.best.set.reps}</b> am {fmtShort(current.best.date)}
-            {current.metricKind === 'e1rm' && <> → geschätztes 1RM <b>{current.best.value} kg</b></>}
-          </div>
-        )}
-        {current.metricKind === 'topWeight' && (
-          <div className="insight">
-            Alle Sätze liegen über {15} Wiederholungen — daraus lässt sich kein verlässliches 1RM
-            schätzen. Der Verlauf zeigt deshalb das höchste bewegte Gewicht.
-          </div>
-        )}
-
-        <div style={{ padding: '8px 16px 14px' }}>
-          <select className="str-select" value={key(current)} onChange={e => setSelectedKey(e.target.value)}>
-            {measured.map(e => (
-              <option key={key(e)} value={key(e)}>
-                {e.name} ({e.measuredCount})
+          <select
+            id={selectId}
+            className="field-select"
+            style={{ marginBottom: 10 }}
+            value={`${ex.dayId}|${ex.exerciseId}`}
+            onChange={e => setSelectedKey(e.target.value)}
+          >
+            {exercises.map(e => (
+              <option key={`${e.dayId}|${e.exerciseId}`} value={`${e.dayId}|${e.exerciseId}`}>
+                {e.name} ({e.sessionCount}×)
               </option>
             ))}
           </select>
-        </div>
+
+          <div className="card-meta" style={{ marginBottom: 8 }}>
+            Messgröße: <strong style={{ color: 'var(--ink-2)' }}>{ex.metricLabel}</strong>
+            {ex.metricKind === 'e1rm' && ' (geschätztes 1-Wdh-Maximum bis 12 Wdh)'}
+            {shownSlope !== null && ` · Trend: ${shownSlope > 0 ? '+' : ''}${shownSlope} ${ex.unit}/Wo`}
+          </div>
+
+          <LineChart points={chartPts} color="var(--acc)" unit={ex.unit ? ` ${ex.unit}` : ''} height={124} />
+
+          <div className="tri" style={{ marginTop: 10 }}>
+            <div>
+              <div className="card-meta">Aktuell</div>
+              <div className="tri-val">{ex.last ? `${ex.last.value} ${ex.unit}` : '—'}</div>
+            </div>
+            <div>
+              <div className="card-meta">Bestwert</div>
+              <div className="tri-val" style={{ color: 'var(--ink-1)' }}>{ex.best ? `${ex.best.value} ${ex.unit}` : '—'}</div>
+            </div>
+            <div>
+              <div className="card-meta">Veränderung</div>
+              <div className="tri-val" style={{ color: ex.delta > 0 ? 'var(--acc)' : 'var(--ink-2)' }}>
+                {ex.delta !== null ? `${ex.delta > 0 ? '+' : ''}${ex.delta} ${ex.unit}` : '—'}
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
-      {/* ── ranked progress ── */}
-      <div className="sec-hdr"><span className="sec-title">Steigerung je Übung</span></div>
-      <div className="rank-card">
-        {data.exercises.filter(e => e.measuredCount >= 2).length === 0 ? (
-          <div className="recent-empty">Ab der zweiten Session je Übung erscheint hier dein Ranking.</div>
-        ) : (
-          [...data.exercises]
-            .filter(e => e.measuredCount >= 2)
-            .sort((a, b) => (b.deltaPct ?? -999) - (a.deltaPct ?? -999))
-            .map(e => {
-              const pct = e.deltaPct ?? 0;
-              const width = Math.min(100, Math.abs(pct));
-              return (
-                <div key={key(e)} className="rank-row">
-                  <div className="rank-main">
-                    <div className="rank-name">{e.name}</div>
-                    <div className="rank-sub">
-                      {e.first.value} → {e.last.value} {e.unit} · {e.measuredCount} Sessions
-                    </div>
-                  </div>
-                  <div className="rank-bar-wrap">
-                    <div className={`rank-bar ${pct >= 0 ? 'pos' : 'neg'}`} style={{ width: `${width}%` }} />
-                  </div>
-                  <div className={`rank-pct ${pct > 0 ? 'pos' : pct < 0 ? 'neg' : ''}`}>{signed(pct, '%')}</div>
+      <div className="stack">
+        {/* Top Rising */}
+        {data.highlights?.rising?.length > 0 && (
+          <section className="list">
+            <div style={{ padding: '10px 14px 4px' }}>
+              <h2 className="card-title">Stärkste Entwicklung</h2>
+            </div>
+            {data.highlights.rising.map(e => (
+              <button
+                key={`${e.dayId}|${e.exerciseId}`}
+                className="list-row list-row-btn"
+                onClick={() => setSelectedKey(`${e.dayId}|${e.exerciseId}`)}
+              >
+                <div>
+                  <div className="row-title">{e.name}</div>
+                  <div className="row-sub">{e.dayName} · {e.best ? `Bestwert ${fmtLong(e.best.date)}` : ''}</div>
                 </div>
-              );
-            })
+                <span className="pill ok num">
+                  {e.deltaPct !== null ? `+${e.deltaPct}%` : `+${e.delta} ${e.unit}`}
+                </span>
+              </button>
+            ))}
+          </section>
+        )}
+
+        {/* Gentle, non-judgmental Hints & Trends */}
+        {attention.length > 0 && (
+          <section className="list">
+            <div style={{ padding: '10px 14px 4px' }}>
+              <h2 className="card-title">Hinweise &amp; Trends</h2>
+              <div className="card-meta">Schwankungen nach Pausen, Stress oder Deloads sind normal.</div>
+            </div>
+            {attention.map(e => (
+              <button
+                key={`${e.dayId}|${e.exerciseId}-${e.reason}`}
+                className="list-row list-row-btn"
+                onClick={() => setSelectedKey(`${e.dayId}|${e.exerciseId}`)}
+              >
+                <div>
+                  <div className="row-title">{e.name}</div>
+                  <div className="row-sub">{e.reason}</div>
+                </div>
+                <span className="pill warn">Prüfen</span>
+              </button>
+            ))}
+          </section>
         )}
       </div>
-
-      {(data.highlights.stalled.length > 0 || data.highlights.falling.length > 0) && (
-        <>
-          <div className="sec-hdr"><span className="sec-title">Braucht Aufmerksamkeit</span></div>
-          <div className="rank-card">
-            {data.highlights.falling.map(e => (
-              <div key={`f${key(e)}`} className="attn-row">
-                <span className="attn-dot neg" />
-                <div className="rank-main">
-                  <div className="rank-name">{e.name}</div>
-                  <div className="rank-sub">Fällt um {Math.abs(e.recentSlopePerWeek ?? 0)} {e.unit}/Woche</div>
-                </div>
-              </div>
-            ))}
-            {data.highlights.stalled.map(e => (
-              <div key={`s${key(e)}`} className="attn-row">
-                <span className="attn-dot flat" />
-                <div className="rank-main">
-                  <div className="rank-name">{e.name}</div>
-                  <div className="rank-sub">Kein Bestwert seit {e.weeksSinceBest} Wochen</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-    </>
+    </div>
   );
 }

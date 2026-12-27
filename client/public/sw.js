@@ -1,25 +1,24 @@
-/* Service worker: makes the app open without a connection.
+/* Service worker: offline shell + safe API read fallback.
  *
- * Deliberately does NOT cache API responses for writes — logged sets are held
- * by the outbox in the page (src/api.js) and replayed when the connection is
- * back, which keeps ordering and error handling in one place.
- *
- * Bump CACHE when the shell changes; old caches are dropped on activate. */
+ * Security & privacy rules:
+ * - NEVER cache /api/auth/* or /api/users/*/export.
+ * - API reads live in a dedicated cache purged on logout, 401, or profile delete.
+ * - Navigation responses refresh the cached shell so offline fallback never gets
+ *   stuck on an outdated bundle manifest. */
 
-const CACHE = 'training-shell-v2';
-/* The app is served from "/" by the Node server but from "/<repo>/" on GitHub
-   Pages, so every path is derived from the worker's own scope rather than
-   hardcoded — absolute "/" paths would cache the wrong URLs there. */
+const SHELL_CACHE = 'training-shell-v3';
+const API_CACHE = 'training-api-v1';
 const BASE = new URL(self.registration.scope).pathname;
-const SHELL = [BASE, BASE + 'manifest.webmanifest', BASE + 'icon-192.png',
-  BASE + 'icon-512.png', BASE + 'apple-touch-icon.png'];
+const SHELL = [
+  BASE,
+  BASE + 'manifest.webmanifest',
+  BASE + 'icon-192.png',
+  BASE + 'icon-512.png',
+  BASE + 'apple-touch-icon.png',
+];
 
-/* Vite hashes the bundle filenames, so they cannot be listed here. On the first
-   visit the page fetches its own assets before this worker takes control, which
-   left them uncached and the app blank offline until the second visit. So the
-   worker reads index.html itself and precaches whatever it references. */
 async function precache() {
-  const cache = await caches.open(CACHE);
+  const cache = await caches.open(SHELL_CACHE);
   await cache.addAll(SHELL);
   try {
     const res = await fetch(BASE, { cache: 'reload' });
@@ -29,9 +28,7 @@ async function precache() {
       .filter(u => u.includes('/assets/'))
       .map(u => new URL(u, self.location.origin + BASE).href);
     if (assets.length) await cache.addAll(assets);
-  } catch {
-    // offline during install: the runtime cache picks them up on the next load
-  }
+  } catch { /* offline during install */ }
 }
 
 self.addEventListener('install', event => {
@@ -39,14 +36,18 @@ self.addEventListener('install', event => {
 });
 
 self.addEventListener('activate', event => {
+  const keep = new Set([SHELL_CACHE, API_CACHE]);
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => !keep.has(k)).map(k => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
 
-self.addEventListener('message', e => { if (e.data === 'skip-waiting') self.skipWaiting(); });
+self.addEventListener('message', event => {
+  if (event.data === 'skip-waiting') self.skipWaiting();
+  if (event.data === 'clear-api-cache') event.waitUntil(caches.delete(API_CACHE));
+});
 
 self.addEventListener('fetch', event => {
   const { request } = event;
@@ -55,40 +56,52 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  /* API reads: network first so data is fresh, cache as a fallback so the
-     last known state still renders in a basement with no signal. */
   if (url.pathname.startsWith('/api/')) {
+    const isSensitive = url.pathname.startsWith('/api/auth/') || url.pathname.endsWith('/export');
+    if (isSensitive) {
+      event.respondWith(fetch(request));
+      return;
+    }
+    event.respondWith(
+      fetch(request)
+        .then(res => {
+          if (res.status === 401) {
+            caches.delete(API_CACHE);
+          } else if (res.ok) {
+            const copy = res.clone();
+            caches.open(API_CACHE).then(c => c.put(request, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.open(API_CACHE).then(c => c.match(request)).then(hit => hit || Response.error())),
+    );
+    return;
+  }
+
+  if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then(res => {
           if (res.ok) {
             const copy = res.clone();
-            caches.open(CACHE).then(c => c.put(request, copy));
+            caches.open(SHELL_CACHE).then(c => c.put(BASE, copy));
           }
           return res;
         })
-        .catch(() => caches.match(request).then(hit => hit || Response.error())),
+        .catch(() => caches.open(SHELL_CACHE).then(c => c.match(BASE)).then(hit => hit || Response.error())),
     );
     return;
   }
 
-  /* Navigations always resolve to the cached shell when offline. */
-  if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match(BASE)));
-    return;
-  }
-
-  /* Static assets: serve from cache, refresh in the background. */
   event.respondWith(
-    caches.match(request).then(hit => {
-      const network = fetch(request).then(res => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then(c => c.put(request, copy));
-        }
-        return res;
-      }).catch(() => hit);
-      return hit || network;
-    }),
+    caches.open(SHELL_CACHE).then(cache =>
+      cache.match(request).then(hit => {
+        const network = fetch(request).then(res => {
+          if (res.ok) cache.put(request, res.clone());
+          return res;
+        }).catch(() => hit || Response.error());
+        return hit || network;
+      }),
+    ),
   );
 });

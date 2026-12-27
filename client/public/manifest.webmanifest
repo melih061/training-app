@@ -1,13 +1,12 @@
 {
   "name": "Training",
   "short_name": "Training",
-  "description": "Trainings-, Ern\u00e4hrungs- und Fortschritts-Tracker",
+  "description": "Trainings-, Ernährungs- und Fortschritts-Tracker",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#08090A",
-  "theme_color": "#08090A",
+  "background_color": "#0B0D11",
+  "theme_color": "#0B0D11",
   "lang": "de",
   "icons": [
     {

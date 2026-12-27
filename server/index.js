@@ -4,20 +4,25 @@ import { existsSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seedIfEmpty } from './db.js';
+import { getDbInfo, seedIfEmpty } from './db.js';
 import { BadRequest } from '../shared/validate.js';
-import { attachUser, requireAuth, requireOwnProfile, purgeExpiredSessions, anyPasswordSet } from './auth.js';
+import { AUTH_ENABLED, attachUser, requireAuth, requireOwnProfile, purgeExpiredSessions, anyPasswordSet } from './auth.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';
 import stateRouter from './routes/state.js';
 import planRouter from './routes/plan.js';
 import logsRouter from './routes/logs.js';
 import weightsRouter from './routes/weights.js';
+import nutritionRouter from './routes/nutrition.js';
 import habitsRouter from './routes/habits.js';
 import sessionsRouter from './routes/sessions.js';
 import statsRouter from './routes/stats.js';
 import analyticsRouter from './routes/analytics.js';
 import transferRouter from './routes/transfer.js';
+import foodsRouter from './routes/foods.js';
+import activitiesRouter from './routes/activities.js';
+import coachRouter from './routes/coach.js';
+import dailyRouter from './routes/daily.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3001;
@@ -50,11 +55,12 @@ app.use('/api/auth', authRouter);
 app.use('/api/users/:id', requireAuth, requireOwnProfile);
 
 app.use('/api/users', usersRouter);
-for (const router of [stateRouter, planRouter, logsRouter, weightsRouter, habitsRouter, sessionsRouter, statsRouter, analyticsRouter, transferRouter]) {
+app.use('/api', requireAuth, foodsRouter);
+for (const router of [stateRouter, planRouter, logsRouter, weightsRouter, nutritionRouter, habitsRouter, sessionsRouter, statsRouter, analyticsRouter, transferRouter, activitiesRouter, coachRouter, dailyRouter]) {
   app.use('/api/users', requireAuth, router);
 }
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', (req, res) => res.json({ ok: true, db: getDbInfo() }));
 
 /* unknown API paths must not fall through to the SPA fallback below */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpunkt nicht gefunden' }));
@@ -103,7 +109,9 @@ app.listen(PORT, '0.0.0.0', () => {
     console.log('\n  Hinweis: client/dist fehlt — erst "npm run build" ausführen,');
     console.log('  sonst liefert der Server nur die API aus.');
   }
-  if (!anyPasswordSet()) {
+  if (!AUTH_ENABLED) {
+    console.log('\n  Anmeldung deaktiviert — direkter Zugriff auf alle Profile.');
+  } else if (!anyPasswordSet()) {
     console.log('\n  Noch kein Passwort gesetzt — beim ersten Aufruf erscheint die Einrichtung.');
   }
   console.log('');

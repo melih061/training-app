@@ -1,27 +1,60 @@
-import { IconHome, IconDumbbell, IconTrend, IconApple, IconBrain } from './Icons.jsx';
+import { IconHome, IconHomeFilled, IconCalendar, IconRecord, IconBolt, IconUser } from './Icons.jsx';
 
-/* Five tabs, not six. "Stats" duplicated the rebuilt Fortschritt tab almost
-   entirely — its weekly bars, consistency figure and calendar all live there
-   now. Six tabs on a 430px screen left each one 71px wide with an 8px label;
-   five clear the 44px touch target with a readable 10px label. */
-const TABS = [
-  { id: 'Home', label: 'Heute', Icon: IconHome },
-  { id: 'Training', label: 'Workout', Icon: IconDumbbell },
-  { id: 'Progress', label: 'Fortschritt', Icon: IconTrend },
-  { id: 'Nutrition', label: 'Ernährung', Icon: IconApple },
-  { id: 'Science', label: 'Wissen', Icon: IconBrain },
-];
-
-export default function BottomNav({ active, onChange }) {
+export default function BottomNav({ active, onChange, onOpenRecord }) {
+  const isHome = active === 'Home';
   return (
-    <nav className="bnav" aria-label="Hauptnavigation">
-      {TABS.map(({ id, label, Icon }) => (
-        <button key={id} className={`nb${active === id ? ' active' : ''}`}
-          onClick={() => onChange(id)} aria-current={active === id ? 'page' : undefined}>
-          <Icon strokeWidth={1.8} aria-hidden="true" />
-          <span className="nb-lbl">{label}</span>
+    <div className="bnav-bar">
+      <nav className="bnav" aria-label="Hauptnavigation">
+        <button
+          type="button"
+          className={`nb${isHome ? ' active' : ''}`}
+          onClick={() => onChange('Home')}
+          aria-current={isHome ? 'page' : undefined}
+        >
+          {isHome ? <IconHomeFilled aria-hidden="true" /> : <IconHome strokeWidth={1.8} aria-hidden="true" />}
+          <span>Home</span>
         </button>
-      ))}
-    </nav>
+
+        <button
+          type="button"
+          className={`nb${active === 'Training' ? ' active' : ''}`}
+          onClick={() => onChange('Training')}
+          aria-current={active === 'Training' ? 'page' : undefined}
+        >
+          <IconCalendar strokeWidth={active === 'Training' ? 2.1 : 1.8} aria-hidden="true" />
+          <span>Plan</span>
+        </button>
+
+        <button
+          type="button"
+          className="nb nb-record"
+          onClick={onOpenRecord}
+          aria-label="Aktivität oder Mahlzeit starten"
+        >
+          <IconRecord aria-hidden="true" />
+          <span>Start</span>
+        </button>
+
+        <button
+          type="button"
+          className={`nb${active === 'Nutrition' ? ' active' : ''}`}
+          onClick={() => onChange('Nutrition')}
+          aria-current={active === 'Nutrition' ? 'page' : undefined}
+        >
+          <IconBolt strokeWidth={active === 'Nutrition' ? 2.1 : 1.8} aria-hidden="true" />
+          <span>Ernährung</span>
+        </button>
+
+        <button
+          type="button"
+          className={`nb${active === 'Progress' ? ' active' : ''}`}
+          onClick={() => onChange('Progress')}
+          aria-current={active === 'Progress' ? 'page' : undefined}
+        >
+          <IconUser strokeWidth={active === 'Progress' ? 2.1 : 1.8} aria-hidden="true" />
+          <span>Du</span>
+        </button>
+      </nav>
+    </div>
   );
 }

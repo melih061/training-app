@@ -1,10 +1,15 @@
 import { Router } from 'express';
-import { db, getUser, setPlan, setPlanDefaults, setWeek } from '../db.js';
-import { PLAN_A_DAYS, PLAN_A_WEEK } from '../../shared/seed-data.js';
-import { BadRequest, hexColor, macros as macrosOf, name as cleanName, num } from '../../shared/validate.js';
-import { setUserPassword } from '../auth.js';
+import { db, getUser, setPlan, setPlanDefaults, setWeek, tx } from '../db.js';
+import { PLAN_TEMPLATES } from '../../shared/seed-data.js';
+import { BadRequest, hexColor, macros as macrosOf, name as cleanName, num, sanitizePrefs } from '../../shared/validate.js';
+import { AUTH_ENABLED, setUserPassword } from '../auth.js';
 
 const r = Router();
+
+const safeParse = (s, fallback = {}) => {
+  try { const v = JSON.parse(s || ''); return v && typeof v === 'object' ? v : fallback; }
+  catch { return fallback; }
+};
 
 const publicUser = u => ({
   id: u.id,
@@ -13,62 +18,80 @@ const publicUser = u => ({
   subtitle: u.subtitle,
   startWeight: u.start_weight,
   goalWeight: u.goal_weight,
-  macros: JSON.parse(u.macros || '{}'),
+  macros: safeParse(u.macros, {}),
+  prefs: safeParse(u.prefs, {}),
 });
 
-const DEFAULT_MACROS = { kcal: 2000, prot: 150, carb: 200, fat: 60 };
+const DEFAULT_MACROS = { kcal: 2200, prot: 165, carb: 240, fat: 65 };
 
-/* Only ever your own profile — the list used to expose every account. */
 r.get('/', (req, res) => {
+  if (!AUTH_ENABLED) {
+    return res.json(db.prepare('SELECT * FROM users ORDER BY id').all().map(publicUser));
+  }
   if (!req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
   res.json([publicUser(req.user)]);
 });
 
-/* Creating a profile is creating an account, so it needs its own password.
-   Without one the profile would exist with no way to sign in to it. */
 r.post('/', (req, res) => {
-  if (!req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
+  if (AUTH_ENABLED && !req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
   const name = cleanName(req.body?.name);
   const color = hexColor(req.body?.color);
   const password = String(req.body?.password ?? '');
-  if (password.length < 8) throw new BadRequest('Passwort muss mindestens 8 Zeichen haben');
+  if (AUTH_ENABLED && password.length < 8) throw new BadRequest('Passwort muss mindestens 8 Zeichen haben');
+  if (password && password.length < 8) throw new BadRequest('Passwort muss mindestens 8 Zeichen haben');
+  if (password.length > 200) throw new BadRequest('Passwort ist zu lang');
   if (db.prepare('SELECT 1 FROM users WHERE name = ? COLLATE NOCASE').get(name)) {
     throw new BadRequest('Dieser Name ist schon vergeben');
   }
-  const { lastInsertRowid: id } = db.prepare(
-    'INSERT INTO users (name, color, subtitle, macros, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(name, color, 'Eigener Plan', JSON.stringify(DEFAULT_MACROS), Date.now());
-  setUserPassword(id, password);
-  // new profiles start from the proven template plan; fully editable afterwards
-  setPlan(id, PLAN_A_DAYS);
-  setPlanDefaults(id, PLAN_A_DAYS);
-  setWeek(id, PLAN_A_WEEK);
+  const tpl = PLAN_TEMPLATES.find(t => t.key === req.body?.template) ?? PLAN_TEMPLATES[0];
+
+  const id = tx(() => {
+    const { lastInsertRowid } = db.prepare(
+      'INSERT INTO users (name, color, subtitle, macros, prefs, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(name, color, tpl.subtitle, JSON.stringify(DEFAULT_MACROS), '{}', Date.now());
+    if (AUTH_ENABLED || password.length >= 8) setUserPassword(lastInsertRowid, password);
+    setPlan(lastInsertRowid, tpl.days);
+    setPlanDefaults(lastInsertRowid, tpl.days);
+    setWeek(lastInsertRowid, tpl.week);
+    return lastInsertRowid;
+  });
   res.status(201).json(publicUser(getUser(id)));
 });
 
-/* Partial update: only the keys present in the body are touched. startWeight and
-   goalWeight accept null explicitly so they can be cleared again. */
 r.put('/:id/profile', (req, res) => {
   const user = getUser(req.params.id);
-  if (!user) return res.status(404).json({ error: 'user nicht gefunden' });
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
   const body = req.body ?? {};
 
   const sets = [];
   const values = [];
   const set = (column, value) => { sets.push(`${column} = ?`); values.push(value); };
 
-  if (body.name !== undefined) set('name', cleanName(body.name));
+  if (body.name !== undefined) {
+    const nextName = cleanName(body.name);
+    if (db.prepare('SELECT 1 FROM users WHERE name = ? COLLATE NOCASE AND id != ?').get(nextName, user.id)) {
+      throw new BadRequest('Dieser Name ist schon vergeben');
+    }
+    set('name', nextName);
+  }
   if (body.color !== undefined) set('color', hexColor(body.color, user.color));
   if (body.subtitle !== undefined) set('subtitle', String(body.subtitle).trim().slice(0, 60));
   if (body.startWeight !== undefined) {
     set('start_weight', body.startWeight === null ? null
-      : num(body.startWeight, { min: 30, max: 300, field: 'startWeight' }));
+      : num(body.startWeight, { min: 30, max: 300, field: 'Startgewicht' }));
   }
   if (body.goalWeight !== undefined) {
     set('goal_weight', body.goalWeight === null ? null
-      : num(body.goalWeight, { min: 30, max: 300, field: 'goalWeight' }));
+      : num(body.goalWeight, { min: 30, max: 300, field: 'Zielgewicht' }));
   }
-  if (body.macros !== undefined) set('macros', JSON.stringify(macrosOf(body.macros)));
+  if (body.macros !== undefined) {
+    if (body.macros === null) throw new BadRequest('Makros dürfen nicht leer sein');
+    set('macros', JSON.stringify(macrosOf(body.macros)));
+  }
+  if (body.prefs !== undefined) {
+    const merged = sanitizePrefs(body.prefs, safeParse(user.prefs, {}));
+    set('prefs', JSON.stringify(merged));
+  }
 
   if (!sets.length) throw new BadRequest('keine Änderungen übergeben');
   values.push(user.id);
@@ -76,11 +99,9 @@ r.put('/:id/profile', (req, res) => {
   res.json(publicUser(getUser(user.id)));
 });
 
-/* Deletes the profile and everything hanging off it (ON DELETE CASCADE).
-   The last remaining profile is protected — the app has no empty state. */
 r.delete('/:id', (req, res) => {
   const user = getUser(req.params.id);
-  if (!user) return res.status(404).json({ error: 'user nicht gefunden' });
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
   const { c } = db.prepare('SELECT COUNT(*) AS c FROM users').get();
   if (c <= 1) throw new BadRequest('Das letzte Profil kann nicht gelöscht werden');
   db.prepare('DELETE FROM users WHERE id = ?').run(user.id);

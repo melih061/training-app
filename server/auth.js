@@ -13,11 +13,12 @@
  *   script cannot steal it), SameSite=Lax and Secure whenever the request
  *   arrives over HTTPS.
  */
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { db } from './db.js';
 import { BadRequest } from '../shared/validate.js';
 
 export const COOKIE = 'ta_session';
+export const AUTH_ENABLED = process.env.AUTH === '1';
 const SESSION_DAYS = 90;
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
@@ -95,7 +96,10 @@ export function readCookie(req, name) {
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
+    if (part.slice(0, eq).trim() === name) {
+      try { return decodeURIComponent(part.slice(eq + 1).trim()); }
+      catch { return null; }
+    }
   }
   return null;
 }
@@ -127,14 +131,22 @@ const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 10;
 
 export function rateLimitKey(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  return (typeof fwd === 'string' ? fwd.split(',')[0].trim() : null) || req.ip || 'unknown';
+  // Rely on Express req.ip (respects trust proxy: 1 without letting clients spoof X-Forwarded-For)
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 export function checkRateLimit(key) {
   const now = Date.now();
+  if (attempts.size > 500) {
+    for (const [k, list] of attempts) {
+      const kept = list.filter(t => now - t < WINDOW_MS);
+      if (kept.length) attempts.set(k, kept);
+      else attempts.delete(k);
+    }
+  }
   const hits = (attempts.get(key) || []).filter(t => now - t < WINDOW_MS);
-  attempts.set(key, hits);
+  if (hits.length) attempts.set(key, hits);
+  else attempts.delete(key);
   if (hits.length >= MAX_ATTEMPTS) {
     const retryMin = Math.ceil((WINDOW_MS - (now - hits[0])) / 60000);
     const err = new BadRequest(`Zu viele Fehlversuche. Bitte in ${retryMin} Minuten erneut versuchen.`);
@@ -151,18 +163,84 @@ export const noteFailedAttempt = key => {
 
 export const clearAttempts = key => attempts.delete(key);
 
+/* ── API bearer tokens (for Hermes agents & Shortcuts) ─────────────────── */
+
+export const hashApiToken = raw =>
+  createHash('sha256').update(String(raw || '')).digest('hex');
+
+export function readBearerToken(req) {
+  const h = req.headers.authorization;
+  if (!h || typeof h !== 'string') return null;
+  const m = h.match(/^Bearer\s+([^\s]+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+export function createApiToken(userId, label = 'Hermes Agent', scopes = ['read:all', 'write:proposals', 'write:nutrition']) {
+  const cleanLabel = String(label || 'Hermes Agent').trim().slice(0, 60) || 'Hermes Agent';
+  const scopeStr = (Array.isArray(scopes) ? scopes : String(scopes || '').split(','))
+    .map(s => String(s).trim())
+    .filter(Boolean)
+    .slice(0, 10)
+    .join(',') || 'read:all,write:proposals';
+  const raw = `ta_${randomBytes(24).toString('base64url')}`;
+  const prefix = raw.slice(0, 10);
+  const hash = hashApiToken(raw);
+  const now = Date.now();
+  const { lastInsertRowid } = db.prepare(
+    'INSERT INTO api_tokens (user_id, name, token_hash, prefix, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(userId, cleanLabel, hash, prefix, scopeStr, now);
+  return {
+    id: Number(lastInsertRowid),
+    name: cleanLabel,
+    prefix,
+    scopes: scopeStr.split(','),
+    createdAt: now,
+    token: raw, // returned once on creation only
+  };
+}
+
+export function listApiTokens(userId) {
+  return db.prepare(
+    'SELECT id, name, prefix, scopes, created_at AS createdAt, last_used_at AS lastUsedAt, revoked_at AS revokedAt FROM api_tokens WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC'
+  ).all(userId).map(t => ({ ...t, scopes: String(t.scopes || '').split(',').filter(Boolean) }));
+}
+
+export function revokeApiToken(userId, tokenId) {
+  const res = db.prepare(
+    'UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL'
+  ).run(Date.now(), tokenId, userId);
+  return res.changes > 0;
+}
+
 /* ── middleware ────────────────────────────────────────────────────────── */
 
 export function attachUser(req, res, next) {
   const session = readSession(readCookie(req, COOKIE));
   if (session) {
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(session.user_id);
-    if (user) { req.user = user; req.sessionToken = session.token; }
+    if (user) { req.user = user; req.sessionToken = session.token; return next(); }
+  }
+  const bearer = readBearerToken(req);
+  if (bearer && bearer.startsWith('ta_')) {
+    const hash = hashApiToken(bearer);
+    const tok = db.prepare(
+      'SELECT * FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL'
+    ).get(hash);
+    if (tok) {
+      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(tok.user_id);
+      if (user) {
+        req.user = user;
+        req.apiToken = tok;
+        req.tokenScopes = String(tok.scopes || '').split(',').filter(Boolean);
+        db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(Date.now(), tok.id);
+      }
+    }
   }
   next();
 }
 
 export function requireAuth(req, res, next) {
+  if (!AUTH_ENABLED) return next();
   if (!req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
   next();
 }
@@ -170,6 +248,7 @@ export function requireAuth(req, res, next) {
 /* Authentication is not authorisation: a valid session for one profile must
    not be able to read another. Every /users/:id route runs through this. */
 export function requireOwnProfile(req, res, next) {
+  if (!AUTH_ENABLED) return next();
   if (!req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
   if (String(req.user.id) !== String(req.params.id)) {
     return res.status(403).json({ error: 'Kein Zugriff auf dieses Profil' });

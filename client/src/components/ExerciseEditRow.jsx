@@ -1,84 +1,155 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useState } from 'react';
+import { MUSCLE_GROUPS, inferMuscle } from '../../../shared/muscles.js';
+import { IconArrowDown, IconArrowUp, IconTrash } from './Icons.jsx';
 
-/* delete needs two taps within 2.5s — no accidental loss */
-function useArmed() {
-  const [armed, setArmed] = useState(false);
-  const timer = useRef(null);
-  const trigger = onConfirm => {
-    if (armed) { setArmed(false); clearTimeout(timer.current); onConfirm(); return; }
-    setArmed(true);
-    timer.current = setTimeout(() => setArmed(false), 2500);
-  };
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return [armed, trigger];
-}
+const MODES = [
+  { value: 'external', label: 'Gewicht + Wdh' },
+  { value: 'bodyweight_plus', label: 'Körpergewicht (+ Zusatz)' },
+  { value: 'unilateral', label: 'Einseitig (je Seite)' },
+  { value: 'time_sec', label: 'Zeit / Halten (Sek.)' },
+];
 
-/* Kept in sync with MUSCLE_GROUPS in server/muscles.js. Blank means "let the
-   server infer it from the exercise name". */
-const MUSCLE_GROUPS = ['Brust', 'Rücken', 'Schultern', 'Bizeps', 'Trizeps', 'Beine', 'Gesäß', 'Bauch', 'Waden', 'Sonstige'];
-
-export default function ExerciseEditRow({ day, ex, index, isLast, onSave, onDelete, onMove }) {
+export default function ExerciseEditRow({ ex, index, total, autoFocus, onSave, onDelete, onMove, onError }) {
+  const uid = useId();
   const [name, setName] = useState(ex.name);
   const [sets, setSets] = useState(ex.sets);
   const [reps, setReps] = useState(ex.reps);
-  const [tip, setTip] = useState(ex.tip || '');
   const [muscle, setMuscle] = useState(ex.muscle || '');
-  const [armed, triggerDelete] = useArmed();
+  const [mode, setMode] = useState(ex.mode || 'external');
+  const [stepKg, setStepKg] = useState(ex.stepKg ?? '');
+  const [restSec, setRestSec] = useState(ex.restSec ?? '');
+  const [superset, setSuperset] = useState(ex.superset || '');
+  const [tip, setTip] = useState(ex.tip || '');
+  const [armed, setArmed] = useState(false);
 
-  useEffect(() => {
-    setName(ex.name); setSets(ex.sets); setReps(ex.reps);
-    setTip(ex.tip || ''); setMuscle(ex.muscle || '');
-  }, [ex]);
+  const inferred = inferMuscle(name);
 
-  function save() {
-    const trimmedName = name.trim();
-    if (!trimmedName) return;
-    onSave({
-      name: trimmedName,
-      sets: String(Math.min(10, Math.max(1, parseInt(sets) || 3))),
+  function commit() {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      onError?.('Übungsname darf nicht leer sein');
+      return;
+    }
+    const cleanSets = String(Math.max(1, Math.min(20, parseInt(sets, 10) || 3)));
+    const next = {
+      ...ex,
+      name: trimmed,
+      sets: cleanSets,
       reps: reps.trim() || '8–12',
-      tip: tip.trim(),
       muscle,
-    });
+      mode,
+      tip: tip.trim(),
+    };
+    if (stepKg !== '' && Number(stepKg) > 0) next.stepKg = Number(stepKg);
+    else delete next.stepKg;
+    if (restSec !== '' && Number(restSec) >= 30) next.restSec = Math.round(Number(restSec));
+    else delete next.restSec;
+    if (superset) next.superset = superset;
+    else delete next.superset;
+    onSave(next);
+  }
+
+  function handleDelete() {
+    if (!armed) { setArmed(true); return; }
+    onDelete();
   }
 
   return (
-    <div className="ex-card" style={{ '--c': day.color }}>
-      <div className="edit-form">
-        <div className="edit-top">
-          <span className="ex-num">{String(index + 1).padStart(2, '0')}</span>
-          <input className="ed-input ed-name" value={name} onChange={e => setName(e.target.value)} placeholder="Übungsname" />
-          <button className="ed-move" onClick={() => onMove(-1)} disabled={index === 0}>↑</button>
-          <button className="ed-move" onClick={() => onMove(1)} disabled={isLast}>↓</button>
-        </div>
-        <div className="ed-grid">
-          <div>
-            <div className="step-lbl">Sätze</div>
-            <input className="ed-input" type="number" inputMode="numeric" min={1} max={10} value={sets} onChange={e => setSets(e.target.value)} />
-          </div>
-          <div>
-            <div className="step-lbl">Wdh</div>
-            <input className="ed-input" value={reps} onChange={e => setReps(e.target.value)} placeholder="8–12" />
-          </div>
-        </div>
-        <div>
-          <div className="step-lbl">Muskelgruppe (für Volumen-Analyse)</div>
-          <select className="str-select" value={muscle} onChange={e => setMuscle(e.target.value)}>
-            <option value="">Automatisch erkennen</option>
-            {MUSCLE_GROUPS.map(m => <option key={m} value={m}>{m}</option>)}
-          </select>
-        </div>
-        <div>
-          <div className="step-lbl">Coach-Tipp</div>
-          <textarea className="ed-input ed-tip" value={tip} onChange={e => setTip(e.target.value)} placeholder="Ausführungshinweise..." />
-        </div>
-        <div className="ed-row">
-          <button className="ed-save" onClick={save}>Speichern</button>
-          <button className={`ed-del${armed ? ' armed' : ''}`} onClick={() => triggerDelete(onDelete)}>
-            {armed ? 'Sicher?' : 'Löschen'}
+    <div className="ed-card">
+      <div className="ed-acts">
+        <span className="card-meta" style={{ fontWeight: 600 }}>Übung {index + 1}</span>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button" className="btn-secondary" style={{ minWidth: 44, padding: 0 }}
+            disabled={index === 0} onClick={() => onMove(-1)}
+            aria-label={`${name || 'Übung'} nach oben verschieben`}
+          >
+            <IconArrowUp width={16} height={16} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          <button
+            type="button" className="btn-secondary" style={{ minWidth: 44, padding: 0 }}
+            disabled={index === total - 1} onClick={() => onMove(1)}
+            aria-label={`${name || 'Übung'} nach unten verschieben`}
+          >
+            <IconArrowDown width={16} height={16} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          <button
+            type="button" className={`btn-danger${armed ? ' armed' : ''}`}
+            onClick={handleDelete} onBlur={() => setArmed(false)}
+            aria-label={armed ? `${name || 'Übung'} endgültig löschen` : `${name || 'Übung'} löschen`}
+          >
+            <IconTrash width={15} height={15} strokeWidth={1.8} aria-hidden="true" />
+            {armed ? 'Sicher?' : ''}
           </button>
         </div>
       </div>
+
+      <label className="field" htmlFor={`${uid}-name`}>
+        <span className="field-lbl">Name</span>
+        <input id={`${uid}-name`} className="field-input" autoFocus={autoFocus} maxLength={40}
+          value={name} onChange={e => setName(e.target.value)} placeholder="z. B. Schrägbankdrücken KH" />
+      </label>
+
+      <div className="ed-grid">
+        <label className="field" htmlFor={`${uid}-sets`}>
+          <span className="field-lbl">Arbeitssätze (1–20)</span>
+          <input id={`${uid}-sets`} className="field-input" type="number" inputMode="numeric" min="1" max="20"
+            value={sets} onChange={e => setSets(e.target.value)} />
+        </label>
+        <label className="field" htmlFor={`${uid}-reps`}>
+          <span className="field-lbl">Wdh / Ziel</span>
+          <input id={`${uid}-reps`} className="field-input" maxLength={30}
+            value={reps} onChange={e => setReps(e.target.value)} placeholder="8–12" />
+        </label>
+      </div>
+
+      <div className="ed-grid">
+        <label className="field" htmlFor={`${uid}-muscle`}>
+          <span className="field-lbl">Muskelgruppe</span>
+          <select id={`${uid}-muscle`} className="field-select" value={muscle} onChange={e => setMuscle(e.target.value)}>
+            <option value="">Automatisch ({inferred})</option>
+            {MUSCLE_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
+          </select>
+        </label>
+        <label className="field" htmlFor={`${uid}-mode`}>
+          <span className="field-lbl">Tracking-Modus</span>
+          <select id={`${uid}-mode`} className="field-select" value={mode} onChange={e => setMode(e.target.value)}>
+            {MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <div className="ed-grid">
+        <label className="field" htmlFor={`${uid}-step`}>
+          <span className="field-lbl">Gewichtsschritt (kg)</span>
+          <input id={`${uid}-step`} className="field-input" type="number" inputMode="decimal" step="0.5" min="0.5" max="10"
+            placeholder="Auto (1 / 2,5)" value={stepKg} onChange={e => setStepKg(e.target.value)} />
+        </label>
+        <label className="field" htmlFor={`${uid}-rest`}>
+          <span className="field-lbl">Pause (Sek.)</span>
+          <input id={`${uid}-rest`} className="field-input" type="number" inputMode="numeric" step="15" min="30" max="360"
+            placeholder="Auto" value={restSec} onChange={e => setRestSec(e.target.value)} />
+        </label>
+      </div>
+
+      <label className="field" htmlFor={`${uid}-ss`}>
+        <span className="field-lbl">Supersatz-Gruppe (optional)</span>
+        <select id={`${uid}-ss`} className="field-select" value={superset} onChange={e => setSuperset(e.target.value)}>
+          <option value="">Kein Supersatz</option>
+          <option value="A">Gruppe A (z. B. A1 + A2)</option>
+          <option value="B">Gruppe B (z. B. B1 + B2)</option>
+          <option value="C">Gruppe C (z. B. C1 + C2)</option>
+          <option value="D">Gruppe D (z. B. D1 + D2)</option>
+        </select>
+      </label>
+
+      <label className="field" htmlFor={`${uid}-tip`}>
+        <span className="field-lbl">Technik-Hinweis</span>
+        <textarea id={`${uid}-tip`} className="log-note" rows={2} value={tip}
+          onChange={e => setTip(e.target.value)} placeholder="Optionaler Hinweis zur Ausführung…" />
+      </label>
+
+      <button type="button" className="btn-primary" onClick={commit}>Änderungen speichern</button>
     </div>
   );
 }

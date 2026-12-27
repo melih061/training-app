@@ -1,20 +1,16 @@
-/* Strength analytics — pure functions, no DB access, so the maths is testable.
+/* Strength analytics — pure functions, no DB access, fully unit-testable.
  *
- * Everything derives from raw `set_logs` rows. That table holds every set the
- * user has ever logged, which makes it the only trustworthy source: a row in
- * `workout_sessions` only exists if the user remembered to tap "Workout
- * beenden", so sessions are reconstructed from the sets instead.
+ * Derives metrics from working sets in `set_logs` (warm-up sets are tracked
+ * separately so they never inflate volume, tonnage, or e1RM trends).
  */
 
 export const round1 = n => Math.round(n * 10) / 10;
 export const round0 = n => Math.round(n);
 
-/* Reps beyond this make a 1RM estimate guesswork — the rep/load curve flattens
-   and every formula diverges wildly. Sets above it still count for volume. */
-export const E1RM_MAX_REPS = 15;
+/* Beyond 12 reps, Epley diverges sharply; higher-rep loaded sets still track
+   via topWeight and still count toward volume. */
+export const E1RM_MAX_REPS = 12;
 
-/* Epley. The raw formula returns w*(1+1/30) for a single, so the 1-rep identity
-   is special-cased — a logged single IS the measured max. */
 export function epley1RM(kg, reps) {
   if (!(kg > 0) || !(reps > 0)) return 0;
   if (reps === 1) return kg;
@@ -23,24 +19,29 @@ export function epley1RM(kg, reps) {
 
 export const isE1RMReliable = (kg, reps) => kg > 0 && reps > 0 && reps <= E1RM_MAX_REPS;
 
-export const dayNumber = iso => Math.round(new Date(iso + 'T12:00:00').getTime() / 86400000);
+/* Pure UTC calendar day index — immune to DST shifts and timezone offsets */
+export function dayNumber(iso) {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
 export const isoOf = d => d.toLocaleDateString('sv-SE');
 
 export function addDays(iso, n) {
-  const d = new Date(iso + 'T12:00:00');
-  d.setDate(d.getDate() + n);
-  return isoOf(d);
+  const [y, m, d] = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
 /* Monday of the ISO week containing `iso`. */
 export function weekStart(iso) {
-  const d = new Date(iso + 'T12:00:00');
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return isoOf(d);
+  const [y, m, d] = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const shift = (dt.getUTCDay() + 6) % 7;
+  dt.setUTCDate(dt.getUTCDate() - shift);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
-/* Ordinary least squares. Returns null when a slope is not defined (fewer than
-   two points, or every point on the same day). */
 export function linreg(points) {
   const n = points.length;
   if (n < 2) return null;
@@ -63,29 +64,47 @@ export function linreg(points) {
 
 /* ── per-exercise sessions ─────────────────────────────────────────────── */
 
-/* Collapses raw set rows into one entry per training day, ascending. */
-export function groupExerciseSessions(rows) {
+/* Collapses raw set rows into one entry per training day, ascending.
+   Warm-up sets (set_type === 'warmup' / setType === 'warmup') are counted in
+   `warmupCount` but excluded from working set metrics, e1RM, and volume.
+   For `mode === 'bodyweight_plus'`, `bodyweight` is added to external load so
+   weighted pull-ups/dips reflect total system load honestly. */
+export function groupExerciseSessions(rows, { mode = 'external', bodyweight = 0 } = {}) {
   const byDate = new Map();
   for (const r of rows) {
+    const isWarmup = (r.set_type ?? r.setType) === 'warmup';
     const kg = Number(r.kg) || 0;
     const reps = Number(r.reps) || 0;
-    if (!byDate.has(r.date)) byDate.set(r.date, { date: r.date, sets: [] });
-    byDate.get(r.date).sets.push({ kg, reps });
+    if (!byDate.has(r.date)) byDate.set(r.date, { date: r.date, sets: [], warmupCount: 0 });
+    const entry = byDate.get(r.date);
+    if (isWarmup) {
+      entry.warmupCount += 1;
+    } else {
+      entry.sets.push({ kg, reps, rir: r.rir ?? null });
+    }
   }
-  const out = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const out = [...byDate.values()]
+    .filter(s => s.sets.length > 0)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 
   for (const s of out) {
     s.setCount = s.sets.length;
     s.reps = s.sets.reduce((a, x) => a + x.reps, 0);
-    s.volume = round0(s.sets.reduce((a, x) => a + x.kg * x.reps, 0));
+    s.volume = round0(s.sets.reduce((a, x) => {
+      const effKg = mode === 'bodyweight_plus' && bodyweight > 0 ? bodyweight + x.kg : x.kg;
+      return a + effKg * x.reps;
+    }, 0));
     s.topWeight = s.sets.reduce((a, x) => Math.max(a, x.kg), 0);
     s.maxReps = s.sets.reduce((a, x) => Math.max(a, x.reps), 0);
 
     let best = null;
-    for (const x of s.sets) {
-      if (!isE1RMReliable(x.kg, x.reps)) continue;
-      const e = epley1RM(x.kg, x.reps);
-      if (!best || e > best.e) best = { e, kg: x.kg, reps: x.reps };
+    if (mode !== 'time_sec') {
+      for (const x of s.sets) {
+        const effKg = mode === 'bodyweight_plus' && bodyweight > 0 ? bodyweight + x.kg : x.kg;
+        if (!isE1RMReliable(effKg, x.reps)) continue;
+        const e = epley1RM(effKg, x.reps);
+        if (!best || e > best.e) best = { e, kg: x.kg, reps: x.reps };
+      }
     }
     s.e1rm = best ? round1(best.e) : null;
     s.bestSet = best ? { kg: best.kg, reps: best.reps } : null;
@@ -93,48 +112,51 @@ export function groupExerciseSessions(rows) {
   return out;
 }
 
-/* Whether the lift is loaded at all is decided by the weight used — NOT by
-   whether a 1RM could be estimated. A set of 60 kg × 30 gives no trustworthy
-   estimate but is obviously still a loaded lift. */
-export function exerciseKind(sessions) {
+export function exerciseKind(sessions, mode = 'external') {
+  if (mode === 'time_sec') return sessions.some(s => s.reps > 0) ? 'timed' : 'empty';
+  if (mode === 'bodyweight_plus' && sessions.some(s => s.e1rm != null)) return 'loaded';
   if (sessions.some(s => s.topWeight > 0)) return 'loaded';
   if (sessions.some(s => s.reps > 0)) return 'bodyweight';
   return 'empty';
 }
 
-/* Which quantity tracks strength for this exercise:
-   - e1rm      loaded, with at least one set inside the reliable rep range
-   - topWeight loaded, but only ever trained in very high reps
-   - reps      bodyweight work, where the best set's rep count is the progress */
 export function metricKindOf(sessions, kind) {
+  if (kind === 'timed') return 'seconds';
   if (kind === 'bodyweight') return 'reps';
   if (kind !== 'loaded') return 'none';
   return sessions.some(s => s.e1rm != null) ? 'e1rm' : 'topWeight';
 }
 
 export const METRIC_LABEL = {
-  e1rm: { unit: 'kg', short: 'e1RM', long: 'Geschätztes 1RM' },
+  e1rm: { unit: 'kg', short: 'e1RM', long: 'Geschätztes 1-Wdh-Maximum' },
   topWeight: { unit: 'kg', short: 'Top-Gewicht', long: 'Höchstes Gewicht' },
   reps: { unit: 'Wdh', short: 'beste Wdh', long: 'Beste Wiederholungen' },
+  seconds: { unit: 'Sek.', short: 'Haltezeit', long: 'Längste Haltezeit' },
   none: { unit: '', short: '–', long: 'Keine Messgröße' },
 };
 
 export function metricOf(session, metricKind) {
   if (metricKind === 'e1rm') return session.e1rm;
   if (metricKind === 'topWeight') return session.topWeight > 0 ? session.topWeight : null;
-  if (metricKind === 'reps') return session.maxReps > 0 ? session.maxReps : null;
+  if (metricKind === 'reps' || metricKind === 'seconds') return session.maxReps > 0 ? session.maxReps : null;
   return null;
 }
 
 const RECENT_SESSIONS = 6;
-const REL_SLOPE_FLAT = 0.005; // ±0.5 % per week counts as holding steady
+const REL_SLOPE_FLAT = 0.002; // ±0.2 % / week (~10 % / year) distinguishes real steady gains from flat
 
-export function summariseExercise(sessions) {
-  const kind = exerciseKind(sessions);
+export function summariseExercise(sessions, { mode = 'external', deloadWeeks = [] } = {}) {
+  const kind = exerciseKind(sessions, mode);
   const metricKind = metricKindOf(sessions, kind);
-  const points = sessions
-    .map(s => ({ session: s, value: metricOf(s, metricKind) }))
+  const deloadSet = new Set(deloadWeeks);
+
+  const allPoints = sessions
+    .map(s => ({ session: s, value: metricOf(s, metricKind), isDeload: deloadSet.has(weekStart(s.date)) }))
     .filter(p => p.value != null);
+
+  // Exclude planned deload sessions from trend/plateau judgements when enough regular data exists
+  const nonDeload = allPoints.filter(p => !p.isDeload);
+  const points = nonDeload.length >= 2 ? nonDeload : allPoints;
 
   const base = {
     kind,
@@ -142,7 +164,7 @@ export function summariseExercise(sessions) {
     metricLabel: METRIC_LABEL[metricKind].short,
     unit: METRIC_LABEL[metricKind].unit,
     sessionCount: sessions.length,
-    measuredCount: points.length,
+    measuredCount: allPoints.length,
     totalSets: sessions.reduce((a, s) => a + s.setCount, 0),
     totalReps: sessions.reduce((a, s) => a + s.reps, 0),
     totalVolume: sessions.reduce((a, s) => a + s.volume, 0),
@@ -177,8 +199,9 @@ export function summariseExercise(sessions) {
 
   if (points.length >= 3) {
     const mean = points.reduce((a, p) => a + p.value, 0) / points.length;
-    const slope = base.recentSlopePerWeek ?? base.slopePerWeek ?? 0;
-    const rel = mean > 0 ? slope / mean : 0;
+    // Compute relative slope BEFORE rounding so light dumbbell lifts stay accurate
+    const rawWeeklySlope = (recentFit?.slope ?? fit?.slope ?? 0) * 7;
+    const rel = mean > 0 ? rawWeeklySlope / mean : 0;
     base.status = rel >= REL_SLOPE_FLAT ? 'steigend' : rel <= -REL_SLOPE_FLAT ? 'fallend' : 'stabil';
     base.plateau = base.status !== 'steigend' && base.weeksSinceBest >= 6;
   }
@@ -187,9 +210,6 @@ export function summariseExercise(sessions) {
 
 /* ── aggregate strength index ──────────────────────────────────────────── */
 
-/* Each exercise is indexed against its own first measurement (= 100), then
-   averaged. 112 means "on average 12 % stronger than when you started" — a
-   unit-free number that mixes loaded lifts and bodyweight work honestly. */
 export function strengthIndex(summaries) {
   const usable = summaries.filter(s => s.measuredCount >= 2 && s.first?.value > 0);
   if (!usable.length) return { current: null, exercises: 0, improved: 0, declined: 0 };
@@ -204,10 +224,8 @@ export function strengthIndex(summaries) {
 
 /* ── PR timeline ───────────────────────────────────────────────────────── */
 
-/* Walks the sessions forward and records each time the running best is beaten,
-   so the result is every PR in the order it happened — not just the current best. */
-export function personalRecords(exercise, sessions) {
-  const metricKind = metricKindOf(sessions, exerciseKind(sessions));
+export function personalRecords(exercise, sessions, mode = 'external') {
+  const metricKind = metricKindOf(sessions, exerciseKind(sessions, mode));
   const unit = METRIC_LABEL[metricKind].unit;
   const out = [];
   let best = null;
@@ -234,49 +252,70 @@ export function personalRecords(exercise, sessions) {
   return out;
 }
 
-/* ── training load ─────────────────────────────────────────────────────── */
+/* ── training load (Uncoupled ACWR with 28-day baseline guard) ─────────── */
 
-/* Acute:chronic workload ratio — last 7 days against the 28-day weekly average.
-   Widely used in sports science to spot load spikes; ~0.8–1.3 is the range
-   usually described as sustainable. */
-export function acuteChronicRatio(dailyVolume, todayISO) {
-  const sum = days => {
-    let total = 0;
-    for (let i = 0; i < days; i++) total += dailyVolume[addDays(todayISO, -i)] || 0;
-    return total;
-  };
-  const acute = sum(7);
-  const chronic28 = sum(28);
-  const chronicWeekly = chronic28 / 4;
-  const ratio = chronicWeekly > 0 ? acute / chronicWeekly : null;
-  let status = 'keine daten';
-  if (ratio !== null) {
-    status = ratio < 0.8 ? 'niedrig' : ratio <= 1.3 ? 'optimal' : ratio <= 1.5 ? 'erhöht' : 'hoch';
+/* Compares last 7 days (acute) against the preceding 21 days weekly average
+   (uncoupled chronic) to avoid mathematical coupling. Requires ≥ 21 days of
+   history span before flagging spikes, preventing false overload alarms in
+   weeks 1–3. Planned deload weeks are annotated rather than alarmed. */
+export function acuteChronicRatio(dailyVolume, todayISO, { firstTrainingDate = null, deloadWeeks = [] } = {}) {
+  const dates = Object.keys(dailyVolume).filter(d => dailyVolume[d] > 0 && d <= todayISO).sort();
+  if (!dates.length) {
+    return { acute: 0, chronicWeekly: 0, ratio: null, status: 'keine daten', weeksUntilReady: 4 };
   }
+
+  let acute = 0;
+  for (let i = 0; i < 7; i++) acute += dailyVolume[addDays(todayISO, -i)] || 0;
+
+  let prior21 = 0;
+  for (let i = 7; i < 28; i++) prior21 += dailyVolume[addDays(todayISO, -i)] || 0;
+
+  const earliest = firstTrainingDate && firstTrainingDate < dates[0] ? firstTrainingDate : dates[0];
+  const spanDays = dayNumber(todayISO) - dayNumber(earliest) + 1;
+
+  // Baseline guard: fewer than 21 days of history -> "aufbauphase"
+  if (spanDays < 21 || prior21 <= 0) {
+    const weeksUntilReady = Math.max(1, Math.ceil((28 - spanDays) / 7));
+    return {
+      acute: round0(acute),
+      chronicWeekly: round0(prior21 / 3),
+      ratio: null,
+      status: 'aufbauphase',
+      weeksUntilReady,
+    };
+  }
+
+  const chronicWeekly = prior21 / 3;
+  const ratio = acute / chronicWeekly;
+  const isDeloadNow = deloadWeeks.includes(weekStart(todayISO));
+
+  let status;
+  if (isDeloadNow && ratio < 0.85) status = 'deload';
+  else status = ratio < 0.8 ? 'niedrig' : ratio <= 1.3 ? 'optimal' : ratio <= 1.5 ? 'erhöht' : 'hoch';
+
   return {
     acute: round0(acute),
     chronicWeekly: round0(chronicWeekly),
-    ratio: ratio === null ? null : Math.round(ratio * 100) / 100,
+    ratio: Math.round(ratio * 100) / 100,
     status,
+    weeksUntilReady: 0,
   };
 }
 
 /* ── rep ranges ────────────────────────────────────────────────────────── */
 
-/* Rep ranges are ORDERED (intensity descending), not nominal categories, so
-   they carry a single-hue ordinal ramp rather than three unrelated hues. The
-   previous red/lime/blue set failed the lightness-band check outright. This
-   ramp passes monotone lightness, step gaps, contrast and single-hue. */
 export const REP_BANDS = [
-  { key: 'strength', label: 'Kraft', hint: '1–5 Wdh', min: 1, max: 5, color: '#F0B429' },
-  { key: 'hypertrophy', label: 'Hypertrophie', hint: '6–12 Wdh', min: 6, max: 12, color: '#C98500' },
-  { key: 'endurance', label: 'Kraftausdauer', hint: '13+ Wdh', min: 13, max: Infinity, color: '#8A5A00' },
+  { key: 'strength', label: 'Kraft', hint: '1–5 Wdh', min: 1, max: 5, color: '#FC4C02' },
+  { key: 'hypertrophy', label: 'Hypertrophie', hint: '6–12 Wdh', min: 6, max: 12, color: '#C4C4C8' },
+  { key: 'endurance', label: 'Ausdauer', hint: '13+ Wdh', min: 13, max: Infinity, color: '#787880' },
 ];
 
 export function repRangeSplit(sets) {
   const counts = REP_BANDS.map(b => ({ ...b, sets: 0 }));
   let total = 0;
   for (const s of sets) {
+    if ((s.set_type ?? s.setType) === 'warmup') continue;
+    if (s.mode === 'time_sec') continue;
     const reps = Number(s.reps) || 0;
     if (reps <= 0) continue;
     const band = counts.find(b => reps >= b.min && reps <= b.max);

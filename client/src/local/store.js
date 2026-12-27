@@ -10,6 +10,7 @@
  * Fortschritt → Daten is the backup. */
 
 import { SEED_USERS } from '../../../shared/seed-data.js';
+import { idbClearAll, idbLoadSnapshot, idbSaveSnapshot, isIdbAvailable } from './idb.js';
 
 const KEY = 'ta_local_v1';
 
@@ -21,10 +22,21 @@ const blankData = () => ({
   setLogs: {},      // userId -> [{day_id, exercise_id, date, kg, reps, ts}]
   notes: {},        // userId -> [{day_id, exercise_id, note}]
   weights: {},      // userId -> [{date, kg}]
+  measurements: {}, // userId -> [{date, waist_cm}]
+  nutritionLogs: {},// userId -> [{id, date, meal_key, label, kcal, prot, carb, fat, ts}]
+  foods: [],        // custom local foods
+  activities: {},   // userId -> GPS activities
+  routes: {},       // userId -> saved map routes
+  shoes: {},        // userId -> running shoes
+  proposals: {},    // userId -> coach proposals
   habits: {},       // userId -> [{date, key, value}]
   sessions: {},     // userId -> [{id, date, day_id, ...}]
+  dailyCheckins: {},   // userId -> [{date, waterMl, sleepH, energy, soreness, updatedAt}]
+  workoutFeedback: {}, // userId -> [{date, dayId, pump, fatigue, ts}]
+  savedMeals: {},      // userId -> [{id, name, mealKey, kcal, prot, carb, fat, grams, createdAt}]
   activeUserId: null,
   nextId: 1,
+  updatedAt: 0,
 });
 
 let cache = null;
@@ -41,19 +53,56 @@ function read() {
   return cache;
 }
 
-function write(data) {
+export async function hydrateStoreFromIdb() {
+  let localData = null;
+  try {
+    const raw = localStorage.getItem(KEY);
+    localData = raw ? JSON.parse(raw) : null;
+  } catch {
+    localData = null;
+  }
+
+  if (isIdbAvailable()) {
+    const idbSnap = await idbLoadSnapshot();
+    if (idbSnap && typeof idbSnap === 'object' && Array.isArray(idbSnap.users)) {
+      const localTs = Number(localData?.updatedAt) || 0;
+      const idbTs = Number(idbSnap.updatedAt) || 0;
+      if (!localData || idbTs > localTs) {
+        cache = { ...blankData(), ...idbSnap };
+        try {
+          localStorage.setItem(KEY, JSON.stringify(cache));
+        } catch { /* quota or private mode — IndexedDB keeps authoritative copy */ }
+        return cache;
+      }
+    }
+  }
+
+  if (localData) {
+    cache = { ...blankData(), ...localData };
+    return cache;
+  }
+  return null;
+}
+
+function write(data, mirrorIdb = true) {
+  data.updatedAt = Date.now();
   cache = data;
   try {
     localStorage.setItem(KEY, JSON.stringify(data));
-  } catch (e) {
-    // quota exceeded is the realistic failure here, and silently losing a set
-    // would be worse than a visible error
-    throw new Error('Speicher voll — bitte alte Daten exportieren und Browserdaten aufräumen');
+  } catch {
+    if (!isIdbAvailable()) {
+      // quota exceeded is the realistic failure here, and silently losing a set
+      // would be worse than a visible error
+      throw new Error('Speicher voll — bitte alte Daten exportieren und Browserdaten aufräumen');
+    }
+  }
+  if (mirrorIdb && isIdbAvailable()) {
+    idbSaveSnapshot(data);
   }
   return data;
 }
 
-function seed() {
+function seed(mirrorIdb = true) {
   const data = blankData();
   for (const u of SEED_USERS) {
     const id = data.nextId++;
@@ -65,10 +114,13 @@ function seed() {
     data.planDefaults[id] = structuredClone(u.days);
     data.weeks[id] = structuredClone(u.week);
     data.setLogs[id] = []; data.notes[id] = []; data.weights[id] = [];
+    data.measurements[id] = []; data.nutritionLogs[id] = [];
+    data.activities[id] = []; data.routes[id] = []; data.shoes[id] = []; data.proposals[id] = [];
     data.habits[id] = []; data.sessions[id] = [];
+    data.dailyCheckins[id] = []; data.workoutFeedback[id] = []; data.savedMeals[id] = [];
   }
   data.activeUserId = data.users[0]?.id ?? null;
-  return write(data);
+  return write(data, mirrorIdb);
 }
 
 /* ── accessors ─────────────────────────────────────────────────────────── */
@@ -88,7 +140,8 @@ export const activeUser = () => {
 };
 
 export function ensureBuckets(data, userId) {
-  for (const k of ['setLogs', 'notes', 'weights', 'habits', 'sessions']) {
+  for (const k of ['setLogs', 'notes', 'weights', 'measurements', 'nutritionLogs', 'habits', 'sessions', 'dailyCheckins', 'workoutFeedback', 'savedMeals']) {
+    data[k] ??= {};
     data[k][userId] ??= [];
   }
   return data;
@@ -97,6 +150,10 @@ export function ensureBuckets(data, userId) {
 /* Wipes everything and re-seeds — used by "Daten zurücksetzen". */
 export function resetAll() {
   cache = null;
-  localStorage.removeItem(KEY);
-  return seed();
+  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+  const fresh = seed(false);
+  if (isIdbAvailable()) {
+    idbClearAll().then(() => idbSaveSnapshot(fresh)).catch(() => {});
+  }
+  return fresh;
 }

@@ -1,20 +1,10 @@
-import { useId, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { fmtShort } from '../util.js';
 
-/* Single-series line chart with a real y-scale, hairline grid and a
-   crosshair tooltip. points: [{ x: isoDate, y: number }], ascending by date.
+/* Single-series line chart with inline non-clipping readout header & optional overlay series (e.g. 7-day trend). */
 
-   The previous version stretched a fixed viewBox with preserveAspectRatio="none",
-   which scaled the 2px stroke non-uniformly — the line rendered visibly fatter
-   vertically than horizontally and the endpoint dot was an ellipse. This keeps
-   the aspect ratio and reserves gutters for the axis labels instead. */
+const PAD_L = 34, PAD_R = 10, PAD_T = 10, PAD_B = 18;
 
-const PAD_L = 34;   // y-axis label gutter
-const PAD_R = 10;
-const PAD_T = 10;
-const PAD_B = 18;   // x-axis label band
-
-/* round step so gridlines land on numbers a human would choose */
 function niceStep(span, target = 3) {
   const raw = span / target;
   if (!(raw > 0)) return 1;
@@ -24,14 +14,13 @@ function niceStep(span, target = 3) {
   return step * mag;
 }
 
-export default function LineChart({ points, color = 'var(--acc)', unit = '', height = 132 }) {
-  const gradId = useId();
+export default function LineChart({ points, trendPoints = null, color = 'var(--acc)', unit = '', height = 120 }) {
   const svgRef = useRef(null);
   const [hover, setHover] = useState(null);
 
   if (!points || points.length < 2) {
     return (
-      <div className="chart-empty" style={{ height }}>
+      <div className="chart-empty" style={{ minHeight: height }}>
         {points?.length === 1 ? 'Ab dem zweiten Eintrag entsteht hier ein Verlauf' : 'Noch keine Daten'}
       </div>
     );
@@ -41,7 +30,7 @@ export default function LineChart({ points, color = 'var(--acc)', unit = '', hei
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
 
-  const vals = points.map(p => p.y);
+  const vals = [...points.map(p => p.y), ...(trendPoints || []).map(p => p.y)];
   const mn = Math.min(...vals), mx = Math.max(...vals);
   const step = niceStep((mx - mn) || Math.max(1, Math.abs(mx) * 0.1));
   const lo = mx === mn ? Math.floor(mn / step) * step - step : Math.floor(mn / step) * step;
@@ -59,6 +48,10 @@ export default function LineChart({ points, color = 'var(--acc)', unit = '', hei
   const area = `${path} L${pts[pts.length - 1].x},${PAD_T + plotH} L${pts[0].x},${PAD_T + plotH} Z`;
   const last = pts[pts.length - 1];
 
+  const trendPath = trendPoints?.length === points.length
+    ? trendPoints.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i)},${yAt(p.y)}`).join(' ')
+    : null;
+
   function locate(clientX) {
     const svg = svgRef.current;
     if (!svg) return;
@@ -69,25 +62,33 @@ export default function LineChart({ points, color = 'var(--acc)', unit = '', hei
     setHover(nearest);
   }
 
-  const h = hover != null ? points[hover] : null;
   const fmt = n => (Math.abs(n) >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  const activeIdx = hover ?? (points.length - 1);
+  const activePt = points[activeIdx];
+  const activeTrend = trendPoints?.[activeIdx];
 
   return (
-    <div className="chart" style={{ height }}>
-      <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img"
+    <div className="chart-wrap">
+      <div className="chart-readout">
+        <span>
+          <strong>{fmt(activePt.y)}{unit}</strong>
+          {activeTrend && <span> · Ø 7T: {fmt(activeTrend.y)}{unit}</span>}
+        </span>
+        <span>{hover != null ? fmtShort(activePt.x) : `Aktuell (${fmtShort(activePt.x)})`}</span>
+      </div>
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${W} ${H}`}
+        className="chart-svg"
+        role="img"
         aria-label={`Verlauf von ${fmt(points[0].y)}${unit} auf ${fmt(points[points.length - 1].y)}${unit}`}
-        onMouseMove={e => locate(e.clientX)} onMouseLeave={() => setHover(null)}
+        onMouseMove={e => locate(e.clientX)}
+        onMouseLeave={() => setHover(null)}
         onTouchStart={e => e.touches[0] && locate(e.touches[0].clientX)}
         onTouchMove={e => e.touches[0] && locate(e.touches[0].clientX)}
-        onTouchEnd={() => setHover(null)}>
-        <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity="0.22" />
-            <stop offset="100%" stopColor={color} stopOpacity="0" />
-          </linearGradient>
-        </defs>
-
-        {/* solid hairline grid one shade off the surface — never dashed */}
+        onTouchEnd={() => setHover(null)}
+        onTouchCancel={() => setHover(null)}
+      >
         {ticks.map(v => (
           <g key={v}>
             <line className="grid" x1={PAD_L} y1={yAt(v)} x2={W - PAD_R} y2={yAt(v)} />
@@ -95,31 +96,23 @@ export default function LineChart({ points, color = 'var(--acc)', unit = '', hei
           </g>
         ))}
 
-        <path d={area} fill={`url(#${gradId})`} />
-        <path d={path} fill="none" stroke={color} strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        <path d={area} fill={color} fillOpacity="0.07" />
+        <path d={path} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        {trendPath && (
+          <path d={trendPath} fill="none" stroke="var(--ink-1)" strokeWidth="1.5" strokeDasharray="4 3" strokeLinecap="round" />
+        )}
 
         {hover != null && (
           <line className="crosshair" x1={pts[hover].x} y1={PAD_T} x2={pts[hover].x} y2={PAD_T + plotH} />
         )}
-        {/* the endpoint is the value that matters most, so it is always marked */}
-        <circle cx={last.x} cy={last.y} r="4" fill={color} stroke="var(--s-1)" strokeWidth="2" />
+        <circle cx={last.x} cy={last.y} r="3.5" fill={color} stroke="var(--s-1)" strokeWidth="2" />
         {hover != null && (
-          <circle cx={pts[hover].x} cy={pts[hover].y} r="5" fill={color} stroke="var(--s-1)" strokeWidth="2" />
+          <circle cx={pts[hover].x} cy={pts[hover].y} r="4.5" fill={color} stroke="var(--s-1)" strokeWidth="2" />
         )}
 
-        <text className="tick" x={PAD_L} y={H - 5} textAnchor="start">{fmtShort(points[0].x)}</text>
-        <text className="tick" x={W - PAD_R} y={H - 5} textAnchor="end">
-          {fmtShort(points[points.length - 1].x)}
-        </text>
+        <text className="tick" x={PAD_L} y={H - 4} textAnchor="start">{fmtShort(points[0].x)}</text>
+        <text className="tick" x={W - PAD_R} y={H - 4} textAnchor="end">{fmtShort(points[points.length - 1].x)}</text>
       </svg>
-
-      {h && (
-        <div className="chart-tip" style={{ left: `${(pts[hover].x / W) * 100}%`, top: `${(pts[hover].y / H) * 100}%` }}>
-          <b>{fmt(h.y)}{unit}</b>
-          <small>{fmtShort(h.x)}</small>
-        </div>
-      )}
     </div>
   );
 }

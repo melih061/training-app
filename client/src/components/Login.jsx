@@ -1,32 +1,26 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 
-/* Sign-in and the one-time setup that claims a fresh deployment.
- *
- * The name is a free-text field rather than a list of profiles: showing the
- * existing names would tell anyone who finds the URL exactly which accounts to
- * attack. Matching is case-insensitive, so "anna" matches "Anna". */
-export default function Login({ profiles, setupRequired, onSignedIn }) {
+export default function Login({ profiles = [], setupRequired = false, onSignedIn }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [setupPws, setSetupPws] = useState(() => Object.fromEntries(profiles.map(p => [p, ''])));
+  const [repeat, setRepeat] = useState(() => Object.fromEntries(profiles.map(p => [p, ''])));
   const [error, setError] = useState(null);
-
-  // setup mode: one password field per existing profile
-  const [setupPws, setSetupPws] = useState(() =>
-    Object.fromEntries((profiles || []).map(p => [p, ''])));
-  const [repeat, setRepeat] = useState({});
+  const [busy, setBusy] = useState(false);
 
   async function submitLogin(e) {
     e.preventDefault();
-    setError(null); setBusy(true);
+    setError(null);
+    setBusy(true);
     try {
       await api.login(name.trim(), password);
       await onSignedIn();
     } catch (err) {
       setError(err.message || 'Anmeldung fehlgeschlagen');
-      setPassword('');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submitSetup(e) {
@@ -34,7 +28,7 @@ export default function Login({ profiles, setupRequired, onSignedIn }) {
     setError(null);
     for (const p of profiles) {
       if ((setupPws[p] || '').length < 8) { setError(`Passwort für „${p}" braucht mindestens 8 Zeichen`); return; }
-      if (setupPws[p] !== repeat[p]) { setError(`Die Passwörter für „${p}" stimmen nicht überein`); return; }
+      if (setupPws[p] !== repeat[p]) { setError(`Passwörter für „${p}" stimmen nicht überein`); return; }
     }
     setBusy(true);
     try {
@@ -43,7 +37,9 @@ export default function Login({ profiles, setupRequired, onSignedIn }) {
       await onSignedIn();
     } catch (err) {
       setError(err.message || 'Einrichtung fehlgeschlagen');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (setupRequired) {
@@ -53,29 +49,28 @@ export default function Login({ profiles, setupRequired, onSignedIn }) {
           <div className="auth-brand">Training</div>
           <h1 className="auth-title">Einrichten</h1>
           <p className="auth-copy">
-            Diese Installation ist noch ungeschützt. Vergib jetzt für jedes Profil ein
-            Passwort — danach ist die Einrichtung dauerhaft geschlossen.
+            Vergib für jedes Profil ein eigenes Passwort (mind. 8 Zeichen) — danach ist die Einrichtung geschlossen.
           </p>
-          <form onSubmit={submitSetup}>
+          <form onSubmit={submitSetup} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {profiles.map(p => (
-              <div key={p} className="auth-group">
-                <div className="auth-group-name">{p}</div>
-                <input className="auth-input" type="password" autoComplete="new-password"
+              <div key={p} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label className="field-lbl" htmlFor={`pw-${p}`}>{p}</label>
+                <input id={`pw-${p}`} className="field-input" type="password" autoComplete="new-password"
                   placeholder="Passwort (min. 8 Zeichen)" value={setupPws[p] || ''}
                   onChange={e => setSetupPws(s => ({ ...s, [p]: e.target.value }))} />
-                <input className="auth-input" type="password" autoComplete="new-password"
-                  placeholder="Passwort wiederholen" value={repeat[p] || ''}
+                <input className="field-input" type="password" autoComplete="new-password"
+                  placeholder="Passwort wiederholen" aria-label={`Passwort für ${p} wiederholen`}
+                  value={repeat[p] || ''}
                   onChange={e => setRepeat(s => ({ ...s, [p]: e.target.value }))} />
               </div>
             ))}
-            {error && <div className="auth-error">{error}</div>}
-            <button className="auth-submit" type="submit" disabled={busy}>
-              {busy ? 'Wird gespeichert…' : 'Passwörter setzen'}
+            {error && <div className="auth-error" role="alert">{error}</div>}
+            <button className="btn-primary" type="submit" disabled={busy}>
+              {busy ? 'Speichert…' : 'Passwörter festlegen'}
             </button>
           </form>
           <p className="auth-note">
-            Du kannst überall dasselbe Passwort vergeben. Getrennte Passwörter bedeuten,
-            dass ein geleaktes Passwort nicht gleich alle Profile öffnet.
+            Getrennte Passwörter sorgen dafür, dass ein bekannt gewordenes Passwort nicht gleich alle Profile öffnet.
           </p>
         </div>
       </div>
@@ -87,16 +82,20 @@ export default function Login({ profiles, setupRequired, onSignedIn }) {
       <div className="auth-card">
         <div className="auth-brand">Training</div>
         <h1 className="auth-title">Anmelden</h1>
-        <form onSubmit={submitLogin}>
-          <input className="auth-input" type="text" autoComplete="username" autoCapitalize="none"
-            placeholder="Name" value={name} onChange={e => setName(e.target.value)}
-            aria-label="Name" autoFocus />
-          <input className="auth-input" type="password" autoComplete="current-password"
-            placeholder="Passwort" value={password} onChange={e => setPassword(e.target.value)}
-            aria-label="Passwort" />
-          {error && <div className="auth-error">{error}</div>}
-          <button className="auth-submit" type="submit" disabled={busy || !name.trim() || !password}>
-            {busy ? 'Wird geprüft…' : 'Anmelden'}
+        <form onSubmit={submitLogin} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <label className="field">
+            <span className="field-lbl">Profilname</span>
+            <input className="field-input" type="text" autoComplete="username" autoCapitalize="none" autoFocus
+              value={name} onChange={e => setName(e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="field-lbl">Passwort</span>
+            <input className="field-input" type="password" autoComplete="current-password"
+              value={password} onChange={e => setPassword(e.target.value)} />
+          </label>
+          {error && <div className="auth-error" role="alert">{error}</div>}
+          <button className="btn-primary" type="submit" disabled={busy || !name.trim() || !password}>
+            {busy ? 'Prüft…' : 'Anmelden'}
           </button>
         </form>
       </div>

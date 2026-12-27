@@ -23,6 +23,7 @@ COPY server/package.json server/
 RUN npm ci --omit=dev --workspace server
 
 COPY server/ ./server/
+COPY shared/ ./shared/
 COPY --from=build /app/client/dist ./client/dist
 
 RUN mkdir -p /data && chown -R node:node /data /app

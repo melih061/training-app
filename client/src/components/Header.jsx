@@ -1,14 +1,41 @@
-import { greeting } from '../util.js';
+import { useEffect, useState } from 'react';
+import { fmtTime } from '../util.js';
 import { IconClock } from './Icons.jsx';
 import UserSwitcher from './UserSwitcher.jsx';
 import { useApp } from '../state/AppState.jsx';
 
-export default function Header({ user, streak, onToggleTimer, onEditProfile }) {
+const TAB_TITLES = {
+  Home: 'Home',
+  Training: 'Plan',
+  Progress: 'Du',
+  Nutrition: 'Ernährung',
+  Science: 'Wissen',
+};
+
+const DATE_FMT = new Intl.DateTimeFormat('de-DE', { weekday: 'long', day: '2-digit', month: 'short' });
+
+export default function Header({ tab, user, timer, timerOpen, onToggleTimer, onEditProfile }) {
   const { pending, online } = useApp();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!timer.running) return;
+    const bump = () => setTick(x => x + 1);
+    const iv = setInterval(bump, 1000);
+    document.addEventListener('visibilitychange', bump);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', bump);
+    };
+  }, [timer.running]);
+
+  const title = TAB_TITLES[tab] || 'Home';
+  const dateLabel = DATE_FMT.format(new Date());
+  const elapsed = timer.running ? Math.max(0, Date.now() - timer.start) : timer.elapsed;
+  const isHome = tab === 'Home';
+
   return (
     <header className="header">
-      {/* never leave the user guessing whether a set actually reached the
-          server — offline and unsent counts are stated, not hidden */}
       {(!online || pending > 0) && (
         <div className={`sync-bar${online ? ' syncing' : ''}`} role="status">
           {online
@@ -18,27 +45,24 @@ export default function Header({ user, streak, onToggleTimer, onEditProfile }) {
       )}
       <div className="header-top">
         <div className="header-id">
-          <div className="built-for">{greeting()}</div>
-          <button className="header-name-btn" onClick={onEditProfile} title="Profil bearbeiten">
-            <span className="header-name">{user.name}</span>
-          </button>
-          <div className="header-sub">{user.subtitle || 'Profil einrichten'}</div>
+          <h1 className="header-title" style={isHome ? { fontSize: 26, fontWeight: 700, letterSpacing: '-0.025em' } : undefined}>
+            {title}
+          </h1>
+          <div className="header-sub">{isHome ? dateLabel : (user.subtitle || user.name)}</div>
         </div>
         <div className="header-right">
-          <div className="header-right-row">
-            <UserSwitcher onEditProfile={onEditProfile} />
-          </div>
-          <div className="header-right-row">
-            <div className="streak-pill">
-              <div>
-                <div className="streak-num">{streak?.count ?? 0}</div>
-                <div className="streak-lbl">Streak</div>
-              </div>
-            </div>
-            <button className="hbtn" onClick={onToggleTimer} aria-label="Timer">
-              <IconClock />
+          {(!isHome || timer.running || elapsed > 0) && (
+            <button
+              className={`hbtn${timerOpen || timer.running ? ' active' : ''}`}
+              onClick={onToggleTimer}
+              aria-label="Workout-Stoppuhr umschalten"
+              aria-expanded={timerOpen}
+            >
+              <IconClock strokeWidth={1.8} aria-hidden="true" />
+              {(timer.running || elapsed > 0) && <span className="hbtn-time">{fmtTime(elapsed)}</span>}
             </button>
-          </div>
+          )}
+          <UserSwitcher onEditProfile={onEditProfile} />
         </div>
       </div>
     </header>

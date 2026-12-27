@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "node --watch index.js",
     "start": "node index.js",
-    "test": "node test/analytics.test.mjs && node test/auth.test.mjs && node test/api.test.mjs && node test/analytics-api.test.mjs",
-    "test:unit": "node test/analytics.test.mjs"
+    "test": "node test/analytics.test.mjs && node test/features.test.mjs && node test/auth.test.mjs && node test/api.test.mjs && node test/analytics-api.test.mjs && node test/new-api.test.mjs",
+    "test:unit": "node test/analytics.test.mjs && node test/features.test.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",
