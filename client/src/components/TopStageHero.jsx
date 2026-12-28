@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { DE } from '../util.js';
+import { IconTrophy } from './Icons.jsx';
 import heroAthleteImg from '../assets/figures/hero-athlete.jpg';
 
 const CX = 130;
@@ -16,6 +17,9 @@ export default function TopStageHero({
   weekDays = [],
   selectedDow,
   onSelectDow,
+  onOpenTrophies,
+  trophiesUnlocked = 0,
+  trophiesTotal = 12,
 }) {
   const [mode, setMode] = useState('readiness');
 
@@ -42,29 +46,69 @@ export default function TopStageHero({
     <section className="top-stage" aria-label="Tagesstatus und Wochenübersicht">
       <div className="top-stage-head">
         <span className="top-stage-kicker">{kicker}</span>
-        <div className="top-stage-toggle" role="tablist" aria-label="Anzeige wechseln">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isReadiness}
-            className={`stage-tab${isReadiness ? ' active' : ''}`}
-            onClick={() => setMode('readiness')}
-          >
-            Readiness
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!isReadiness}
-            className={`stage-tab${!isReadiness ? ' active' : ''}`}
-            onClick={() => setMode('week')}
-          >
-            Woche
-          </button>
+        <div className="top-stage-actions">
+          {onOpenTrophies && (
+            <button
+              type="button"
+              className="stage-trophy-btn"
+              onClick={onOpenTrophies}
+              aria-label={`Trophäen öffnen: ${trophiesUnlocked} von ${trophiesTotal} erreicht`}
+            >
+              <IconTrophy width={14} height={14} strokeWidth={2} aria-hidden="true" />
+              <span className="num">{trophiesUnlocked}/{trophiesTotal}</span>
+            </button>
+          )}
+          <div className="top-stage-toggle" role="tablist" aria-label="Anzeige wechseln">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isReadiness}
+              className={`stage-tab${isReadiness ? ' active' : ''}`}
+              onClick={() => setMode('readiness')}
+            >
+              Readiness
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isReadiness}
+              className={`stage-tab${!isReadiness ? ' active' : ''}`}
+              onClick={() => setMode('week')}
+            >
+              Woche
+            </button>
+          </div>
         </div>
       </div>
 
       <div className="stage-layered">
+        {/* Layer 0: Fine topographic kinetic contour lines */}
+        <svg
+          className="stage-contours"
+          viewBox="0 0 440 220"
+          preserveAspectRatio="xMidYMid slice"
+          aria-hidden="true"
+        >
+          <path
+            d="M -24 54 C 78 18, 168 108, 286 52 C 354 20, 404 38, 464 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="0.9"
+          />
+          <path
+            d="M -18 118 C 92 72, 172 162, 294 114 C 362 88, 412 104, 468 78"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="0.8"
+          />
+          <path
+            d="M -26 178 C 86 142, 194 214, 318 164 C 382 138, 422 152, 466 136"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="0.7"
+          />
+        </svg>
+
         {/* Layer 1: Decorative kinetic S-curve ribbon behind everything */}
         <svg
           className="stage-kinetic-ribbon"

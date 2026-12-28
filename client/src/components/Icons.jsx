@@ -185,3 +185,12 @@ export const IconCube = props => (
     <line x1="12" y1="12.2" x2="12" y2="21.2" />
   </svg>
 );
+export const IconTrophy = props => (
+  <svg {...base} {...props}>
+    <path d="M8 21h8" />
+    <path d="M12 17v4" />
+    <path d="M7 4h10v5a5 5 0 0 1-10 0V4z" />
+    <path d="M7 6H4.5a1.5 1.5 0 0 0-1.5 1.5v.5A3.5 3.5 0 0 0 6.5 11.5H7.6" />
+    <path d="M17 6h2.5A1.5 1.5 0 0 1 21 7.5v.5a3.5 3.5 0 0 1-3.5 3.5h-1.1" />
+  </svg>
+);

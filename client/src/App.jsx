@@ -2,11 +2,13 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { AppStateProvider, useApp } from './state/AppState.jsx';
 import { todayPlanEntry } from './util.js';
 import { computeAthleteInsight, computeReadiness } from '../../shared/intelligence.js';
+import { computeTrophies } from '../../shared/trophies.js';
 import { readDailyCheckin, subscribeDailyTrackers } from './local/dailyTrackers.js';
 import Header from './components/Header.jsx';
 import BottomNav from './components/BottomNav.jsx';
 import TimerStrip from './components/TimerStrip.jsx';
 import Toast from './components/Toast.jsx';
+import CompletionModal from './components/CompletionModal.jsx';
 import ProfileSheet from './components/ProfileSheet.jsx';
 import RecordLauncherSheet from './components/RecordLauncherSheet.jsx';
 import Login from './components/Login.jsx';
@@ -20,6 +22,7 @@ const GpsRunModal = lazy(() => import('./components/GpsRunModal.jsx'));
 const FoodCameraModal = lazy(() => import('./components/FoodCameraModal.jsx'));
 const BarcodeScannerModal = lazy(() => import('./components/BarcodeScannerModal.jsx'));
 const CoachDrawer = lazy(() => import('./components/CoachDrawer.jsx'));
+const Kelly = lazy(() => import('./tabs/Kelly.jsx'));
 
 const TIMER_KEY = 'ta_workout_timer';
 const REST_KEY = 'ta_rest_timer';
@@ -55,6 +58,7 @@ function Shell() {
   });
   const [restLeft, setRestLeft] = useState(0);
   const [workout, setWorkout] = useState({ active: false, dayId: null, summary: null });
+  const [completionModal, setCompletionModal] = useState(null);
   const [resolvedTheme, setResolvedTheme] = useState('dark');
   const [trackerTick, setTrackerTick] = useState(0);
 
@@ -109,7 +113,7 @@ function Shell() {
   }, [workout.active]);
 
   useEffect(() => {
-    const TABS = ['Home', 'Training', 'Nutrition', 'Progress'];
+    const TABS = ['Home', 'Training', 'Nutrition', 'Progress', 'Kelly'];
     const onKey = e => {
       if (e.key === 'Escape') {
         if (recordOpen) { setRecordOpen(false); return; }
@@ -212,6 +216,15 @@ function Shell() {
     });
   }, [state, readiness]);
 
+  const trophies = useMemo(() => {
+    if (!state) return { items: [], unlockedCount: 0, totalCount: 12, nextUp: null };
+    return computeTrophies({
+      logs: state.logs, sessions: state.sessions, activities: state.activities,
+      habits: state.habits, streak: state.streak, prs: state.prs,
+      plan: state.plan, week: state.week, dailyToday: state.dailyToday, user: state.user,
+    });
+  }, [state]);
+
   if (auth.checked && !auth.user) {
     return <Login profiles={auth.profiles} setupRequired={auth.setupRequired} onSignedIn={bootstrap} />;
   }
@@ -288,6 +301,16 @@ function Shell() {
     setWorkout({ active: false, dayId: null, summary });
     setTimer({ running: false, start: null, elapsed: 0 });
     setRest(null);
+    setCompletionModal({
+      title: 'Stark gemacht',
+      subtitle: `${summary.dayName} abgeschlossen`,
+      metrics: [
+        { label: 'Sätze', value: String(summary.sets) },
+        { label: 'Volumen', value: `${Math.round(summary.volume || 0).toLocaleString('de-DE')} kg` },
+        { label: 'Dauer', value: `${summary.minutes} Min` },
+      ],
+      badgeText: summary.rpe ? `RPE ${summary.rpe}/10` : null,
+    });
   }
 
   function viewPlan(dayId) {
@@ -331,6 +354,7 @@ function Shell() {
         timerOpen={timerOpen}
         onToggleTimer={() => setTimerOpen(o => !o)}
         onEditProfile={() => setProfileOpen(true)}
+        onOpenKelly={() => setTab('Kelly')}
       />
       <TimerStrip open={timerOpen} timer={timer} setTimer={setTimer} />
       <main>
@@ -342,11 +366,14 @@ function Shell() {
             onOpenHistory={() => openProgress('Verlauf')}
             onOpenNutrition={() => setTab('Nutrition')}
             onEditProfile={() => setProfileOpen(true)}
-            onOpenCoach={() => setCoachOpen(true)}
+            onOpenCoach={() => setTab('Kelly')}
             onOpenCamera={() => setCameraOpen(true)}
             onOpenGps={() => { setPlanSection('laufen'); setTab('Training'); }}
             onViewActivity={act => { setGpsViewActivity(act); setGpsOpen(true); }}
             onOpenSplit={() => { setPlanSection('kraft'); setTab('Training'); setSplitSignal(s => s + 1); }}
+            onOpenTrophies={() => openProgress('Trophäen')}
+            trophiesUnlocked={trophies.unlockedCount}
+            trophiesTotal={trophies.totalCount}
             insight={insight}
             readiness={readiness}
           />
@@ -372,6 +399,7 @@ function Shell() {
           <Progress
             sub={progressSub}
             setSub={setProgressSub}
+            trophies={trophies}
             onOpenGpsNew={() => { setGpsViewActivity(null); setGpsOpen(true); }}
             onOpenMapTab={() => { setPlanSection('laufen'); setTab('Training'); }}
             onViewActivity={act => { setGpsViewActivity(act); setGpsOpen(true); }}
@@ -385,6 +413,20 @@ function Shell() {
           />
         )}
         {tab === 'Science' && <Science />}
+        {tab === 'Kelly' && (
+          <Suspense fallback={<div className="card card-meta">Kelly wird geladen…</div>}>
+            <Kelly
+              userId={userId}
+              readiness={readiness}
+              insight={insight}
+              proposals={state.proposals || []}
+              hermesConfigured={Boolean(state.hermesConfigured)}
+              onApplyProposal={applyProposal}
+              onDismissProposal={dismissProposal}
+              onApplyAction={applyCoachAction}
+            />
+          </Suspense>
+        )}
       </main>
 
       {rest && restLeft > 0 && (
@@ -422,14 +464,28 @@ function Shell() {
         onOpenMap={() => { setPlanSection('laufen'); setTab('Training'); }}
         onOpenCamera={() => setCameraOpen(true)}
         onOpenBarcode={() => setBarcodeOpen(true)}
-        onOpenCoach={() => setCoachOpen(true)}
+        onOpenCoach={() => setTab('Kelly')}
       />
       {gpsOpen && (
         <Suspense fallback={null}>
           <GpsRunModal
             open={gpsOpen}
             onClose={() => { setGpsOpen(false); setGpsViewActivity(null); }}
-            onSave={addActivity}
+            onSave={async act => {
+              const saved = await addActivity(act);
+              if (saved) {
+                setCompletionModal({
+                  title: 'Lauf abgeschlossen',
+                  subtitle: saved.title || 'Aktivität gespeichert',
+                  metrics: [
+                    { label: 'Distanz', value: `${saved.distanceKm ?? 0} km` },
+                    { label: 'Dauer', value: `${Math.max(1, Math.round((saved.durationS || 0) / 60))} Min` },
+                    { label: 'Kalorien', value: `${saved.kcal || 0} kcal` },
+                  ],
+                });
+              }
+              return saved;
+            }}
             initialActivity={gpsViewActivity}
             shoes={state.shoes || []}
             theme={resolvedTheme}
@@ -474,6 +530,7 @@ function Shell() {
           />
         </Suspense>
       )}
+      <CompletionModal data={completionModal} onClose={() => setCompletionModal(null)} />
       <Toast toast={toast} />
     </div>
   );

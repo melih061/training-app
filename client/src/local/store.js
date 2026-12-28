@@ -34,6 +34,8 @@ const blankData = () => ({
   dailyCheckins: {},   // userId -> [{date, waterMl, sleepH, energy, soreness, updatedAt}]
   workoutFeedback: {}, // userId -> [{date, dayId, pump, fatigue, ts}]
   savedMeals: {},      // userId -> [{id, name, mealKey, kcal, prot, carb, fat, grams, createdAt}]
+  kellyMessages: {},   // userId -> [{id, role, content, source, actions, matchedDocs, ts}]
+  kellyDocs: {},       // userId -> [{filename, title, content, preview, sizeBytes, updatedAt, injectable}]
   activeUserId: null,
   nextId: 1,
   updatedAt: 0,
@@ -118,6 +120,7 @@ function seed(mirrorIdb = true) {
     data.activities[id] = []; data.routes[id] = []; data.shoes[id] = []; data.proposals[id] = [];
     data.habits[id] = []; data.sessions[id] = [];
     data.dailyCheckins[id] = []; data.workoutFeedback[id] = []; data.savedMeals[id] = [];
+    data.kellyMessages[id] = []; data.kellyDocs[id] = [];
   }
   data.activeUserId = data.users[0]?.id ?? null;
   return write(data, mirrorIdb);
@@ -140,7 +143,7 @@ export const activeUser = () => {
 };
 
 export function ensureBuckets(data, userId) {
-  for (const k of ['setLogs', 'notes', 'weights', 'measurements', 'nutritionLogs', 'habits', 'sessions', 'dailyCheckins', 'workoutFeedback', 'savedMeals']) {
+  for (const k of ['setLogs', 'notes', 'weights', 'measurements', 'nutritionLogs', 'habits', 'sessions', 'dailyCheckins', 'workoutFeedback', 'savedMeals', 'kellyMessages', 'kellyDocs']) {
     data[k] ??= {};
     data[k][userId] ??= [];
   }

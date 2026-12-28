@@ -17,6 +17,7 @@ import { parseBackup } from '../../../shared/backup.js';
 import { SEED_FOODS } from '../../../shared/foods-seed.js';
 import { computeRouteStats } from '../../../shared/gps.js';
 import { computeAdaptiveTDEE, computeAthleteInsight, computeReadiness } from '../../../shared/intelligence.js';
+import { DEFAULT_KELLY_KNOWLEDGE, buildLocalKellyReply } from '../../../shared/kelly.js';
 
 const clone = v => structuredClone(v);
 const ok = v => Promise.resolve(v);
@@ -86,6 +87,126 @@ function sanitizeDailyPatch(patch) {
       : Math.round(num(patch.soreness, { min: 1, max: 5, field: 'Muskelkater' }));
   }
   return out;
+}
+
+const KELLY_FILENAME_RE = /^[a-z0-9][a-z0-9_-]{0,58}\.md$/i;
+const KELLY_MAX_DOC_BYTES = 32 * 1024;
+const KELLY_MAX_MESSAGES = 100;
+const KELLY_STOPWORDS = new Set([
+  'der', 'die', 'das', 'den', 'dem', 'des', 'und', 'oder', 'aber', 'ich', 'mir',
+  'mich', 'mein', 'meine', 'meinen', 'meinem', 'meiner', 'mit', 'für', 'von',
+  'vom', 'auf', 'aus', 'bei', 'nach', 'über', 'unter', 'ist', 'sind', 'war',
+  'wird', 'wie', 'was', 'wer', 'wann', 'warum', 'wozu', 'ein', 'eine', 'einer',
+  'einem', 'einen', 'nicht', 'noch', 'auch', 'nur', 'zum', 'zur', 'kann',
+  'soll', 'will', 'muss', 'darf', 'habe', 'hab', 'hat', 'haben', 'bist', 'bin',
+  'mal', 'bitte', 'heute', 'jetzt', 'schon', 'sehr', 'mehr', 'weniger', 'gibt',
+]);
+
+function byteLength(text) {
+  return new TextEncoder().encode(String(text ?? '')).length;
+}
+
+function docTitleFromContent(content, fallback) {
+  const match = String(content ?? '').match(/^#\s+(.+)$/m);
+  return (match ? match[1].trim() : fallback).slice(0, 120);
+}
+
+function docPreviewFromContent(content) {
+  const lines = String(content ?? '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('#'));
+  return lines.join(' ').replace(/\s+/g, ' ').slice(0, 160);
+}
+
+function listLocalKellyDocs(d, id) {
+  const map = new Map();
+  for (const base of DEFAULT_KELLY_KNOWLEDGE) {
+    const content = String(base.content ?? '');
+    map.set(base.filename, {
+      filename: base.filename,
+      title: base.title || docTitleFromContent(content, base.filename),
+      content,
+      preview: base.preview || docPreviewFromContent(content),
+      sizeBytes: byteLength(content),
+      injectable: base.injectable !== false,
+      isCustom: false,
+      updatedAt: null,
+    });
+  }
+  for (const custom of d.kellyDocs?.[id] ?? []) {
+    if (!custom?.filename) continue;
+    const content = String(custom.content ?? '');
+    map.set(custom.filename, {
+      filename: custom.filename,
+      title: custom.title || docTitleFromContent(content, custom.filename),
+      content,
+      preview: custom.preview || docPreviewFromContent(content),
+      sizeBytes: byteLength(content),
+      injectable: custom.injectable !== false,
+      isCustom: true,
+      updatedAt: custom.updatedAt ?? null,
+    });
+  }
+  return [...map.values()].sort((a, b) => a.filename.localeCompare(b.filename));
+}
+
+function retrieveLocalContext(docs, query) {
+  const tokens = [...new Set(
+    String(query ?? '')
+      .toLowerCase()
+      .split(/[^a-zäöüß0-9]+/i)
+      .filter(t => t.length >= 3 && !KELLY_STOPWORDS.has(t))
+  )];
+
+  const scoreDoc = doc => {
+    if (!tokens.length) return 0;
+    const meta = `${doc.filename} ${doc.title}`.toLowerCase();
+    const body = String(doc.content ?? '').toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (meta.includes(token)) score += 3;
+      if (body.includes(token)) score += 1;
+    }
+    return score;
+  };
+
+  const persona = docs.find(doc => doc.filename === '00-persona.md') || null;
+  const others = docs
+    .filter(doc => doc.filename !== '00-persona.md' && doc.injectable !== false)
+    .map(doc => ({ doc, score: scoreDoc(doc) }))
+    .filter(entry => entry.score > 0)
+    .sort((a, b) => b.score - a.score || a.doc.filename.localeCompare(b.doc.filename))
+    .slice(0, 4);
+
+  const selected = [];
+  if (persona) selected.push({ doc: persona, score: scoreDoc(persona) });
+  selected.push(...others);
+
+  const systemText = selected
+    .map(({ doc }) => `## ${doc.title} (${doc.filename})\n${doc.content}`)
+    .join('\n\n');
+
+  return {
+    systemText,
+    matchedDocs: selected.map(({ doc, score }) => ({
+      filename: doc.filename,
+      title: doc.title,
+      score,
+    })),
+    totalDocs: docs.length,
+  };
+}
+
+function buildLocalCoachContext(d, id) {
+  const u = requireUser(d, id);
+  const today = todayISO();
+  const nutritionToday = (d.nutritionLogs?.[id] ?? []).filter(n => n.date === today);
+  const habits = habitsMap(d.habits?.[id] ?? [], '0000-00-00');
+  const readiness = computeReadiness({ analytics: null, habits, nutritionToday, macros: u.macros, today });
+  const insight = computeAthleteInsight({ analytics: null, plan: d.plans[id] ?? [], nutritionToday, macros: u.macros, readiness });
+  const adaptiveTDEE = computeAdaptiveTDEE({ weights: d.weights?.[id] ?? [], nutritionByDay: [], fallbackKcal: u.macros?.kcal || 2200 });
+  return { today, user: publicUser(u), readiness, insight, adaptiveTDEE, hermesConfigured: false };
 }
 
 function sortedSavedMeals(list) {
@@ -169,7 +290,7 @@ export const localApi = {
     update(d => {
       if (d.users.length <= 1) throw new Error('Das letzte Profil kann nicht gelöscht werden');
       d.users = d.users.filter(u => u.id !== id);
-      for (const k of ['plans', 'planDefaults', 'weeks', 'setLogs', 'notes', 'weights', 'measurements', 'nutritionLogs', 'habits', 'sessions', 'dailyCheckins', 'workoutFeedback', 'savedMeals']) {
+      for (const k of ['plans', 'planDefaults', 'weeks', 'setLogs', 'notes', 'weights', 'measurements', 'nutritionLogs', 'habits', 'sessions', 'dailyCheckins', 'workoutFeedback', 'savedMeals', 'kellyMessages', 'kellyDocs']) {
         if (d[k]) delete d[k][id];
       }
       if (d.activeUserId === id) d.activeUserId = d.users[0].id;
@@ -786,17 +907,7 @@ export const localApi = {
     return { ok: true };
   })()),
 
-  coachContext: id => ok((() => {
-    const d = getData();
-    const u = requireUser(d, id);
-    const today = todayISO();
-    const nutritionToday = (d.nutritionLogs?.[id] ?? []).filter(n => n.date === today);
-    const habits = habitsMap(d.habits?.[id] ?? [], '0000-00-00');
-    const readiness = computeReadiness({ analytics: null, habits, nutritionToday, macros: u.macros, today });
-    const insight = computeAthleteInsight({ analytics: null, plan: d.plans[id] ?? [], nutritionToday, macros: u.macros, readiness });
-    const adaptiveTDEE = computeAdaptiveTDEE({ weights: d.weights?.[id] ?? [], nutritionByDay: [], fallbackKcal: u.macros?.kcal || 2200 });
-    return { today, user: publicUser(u), readiness, insight, adaptiveTDEE, hermesConfigured: false };
-  })()),
+  coachContext: id => ok(buildLocalCoachContext(getData(), id)),
   proposals: id => ok(getData().proposals?.[id] ?? []),
   applyProposal: () => ok({ ok: true }),
   dismissProposal: () => ok({ ok: true }),
@@ -814,11 +925,150 @@ export const localApi = {
     });
     return { ok: true, user: outUser };
   })()),
-  coachChat: (id, message) => ok({
-    reply: `Browser-Modus aktiv. Für live Hermes-Coaching und echte Kamera-KI den Full-Stack-Server starten. Deine Nachricht: „${message}“`,
-    actions: [],
-    source: 'local',
-  }),
+  kellyMessages: id => ok((() => {
+    const d = getData();
+    requireUser(d, id);
+    return {
+      messages: clone(d.kellyMessages?.[id] ?? []),
+      hermesConfigured: false,
+      model: 'lokal',
+      appDomain: null,
+    };
+  })()),
+  clearKellyMessages: id => ok((() => {
+    update(d => {
+      requireUser(d, id);
+      ensureBuckets(d, id);
+      d.kellyMessages[id] = [];
+    });
+    return { ok: true };
+  })()),
+  kellyContext: id => ok((() => {
+    const d = getData();
+    requireUser(d, id);
+    return {
+      dir: 'Lokal (Browser-Speicher)',
+      customDirConfigured: false,
+      docs: listLocalKellyDocs(d, id),
+      hermesConfigured: false,
+      hermesModel: 'lokal',
+      appDomain: null,
+    };
+  })()),
+  kellyReadDoc: (id, filename) => {
+    try {
+      const d = getData();
+      requireUser(d, id);
+      const name = String(filename ?? '').trim();
+      if (!KELLY_FILENAME_RE.test(name)) {
+        return Promise.reject(new Error('Ungültiger Dateiname'));
+      }
+      const doc = listLocalKellyDocs(d, id).find(x => x.filename === name);
+      if (!doc) return Promise.reject(new Error('Kontext-Dokument nicht gefunden'));
+      return ok({ doc });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  kellySaveDoc: (id, filename, content) => {
+    try {
+      const name = String(filename ?? '').trim();
+      if (!KELLY_FILENAME_RE.test(name)) {
+        throw new Error('Ungültiger Dateiname — nur a-z, 0-9, _ und - mit Endung .md erlaubt');
+      }
+      const text = String(content ?? '');
+      const sizeBytes = byteLength(text);
+      if (sizeBytes > KELLY_MAX_DOC_BYTES) {
+        throw new Error('Dokument ist zu groß (maximal 32 KB)');
+      }
+      let saved;
+      let docs;
+      update(d => {
+        requireUser(d, id);
+        ensureBuckets(d, id);
+        saved = {
+          filename: name,
+          title: docTitleFromContent(text, name),
+          content: text,
+          preview: docPreviewFromContent(text),
+          sizeBytes,
+          injectable: true,
+          isCustom: true,
+          updatedAt: Date.now(),
+        };
+        const list = d.kellyDocs[id];
+        const idx = list.findIndex(x => x.filename.toLowerCase() === name.toLowerCase());
+        if (idx >= 0) list[idx] = saved;
+        else list.push(saved);
+        docs = listLocalKellyDocs(d, id);
+      });
+      return ok({ doc: saved, docs });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
+  coachChat: (id, message) => {
+    try {
+      const text = String(message ?? '').trim();
+      if (!text) return Promise.reject(new Error('Nachricht darf nicht leer sein'));
+      let response;
+      update(d => {
+        ensureBuckets(d, id);
+        const baseCtx = buildLocalCoachContext(d, id);
+        const nutritionToday = (d.nutritionLogs?.[id] ?? [])
+          .filter(n => n.date === baseCtx.today)
+          .map(n => ({
+            id: n.id, date: n.date, mealKey: n.meal_key, label: n.label,
+            kcal: n.kcal, prot: n.prot, carb: n.carb, fat: n.fat,
+            grams: n.grams ?? null, source: n.source || 'quick', ts: n.ts,
+          }));
+        const dailyToday = normalizeDailyRow(
+          (d.dailyCheckins?.[id] ?? []).find(r => r.date === baseCtx.today),
+          baseCtx.today
+        );
+        const recentActivities = [...(d.activities?.[id] ?? [])]
+          .sort((a, b) => (a.date < b.date ? 1 : b.ts - a.ts))
+          .slice(0, 10);
+        const ctx = { ...baseCtx, dailyToday, nutritionToday, recentActivities };
+        const docs = listLocalKellyDocs(d, id);
+        const retrieved = retrieveLocalContext(docs, text);
+        const built = buildLocalKellyReply(text, ctx, retrieved);
+        const now = Date.now();
+        const userMsg = {
+          id: nextRowId(d),
+          role: 'user',
+          content: text,
+          source: 'user',
+          actions: [],
+          matchedDocs: [],
+          ts: now,
+        };
+        const kellyMsg = {
+          id: nextRowId(d),
+          role: 'assistant',
+          content: String(built?.reply ?? ''),
+          source: 'local',
+          actions: Array.isArray(built?.actions) ? built.actions : [],
+          matchedDocs: Array.isArray(built?.matchedDocs) ? built.matchedDocs : retrieved.matchedDocs,
+          ts: now + 1,
+        };
+        d.kellyMessages[id].push(userMsg, kellyMsg);
+        if (d.kellyMessages[id].length > KELLY_MAX_MESSAGES) {
+          d.kellyMessages[id] = d.kellyMessages[id].slice(-KELLY_MAX_MESSAGES);
+        }
+        response = {
+          reply: kellyMsg.content,
+          actions: kellyMsg.actions,
+          source: 'local',
+          matchedDocs: kellyMsg.matchedDocs,
+          message: kellyMsg,
+        };
+      });
+      return ok(response);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
   tokens: () => ok([]),
   createToken: () => Promise.reject(new Error('API-Tokens sind nur im Server-Modus verfügbar')),
   revokeToken: () => Promise.reject(new Error('API-Tokens sind nur im Server-Modus verfügbar')),

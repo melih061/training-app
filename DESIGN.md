@@ -13,9 +13,10 @@ Es ist immer genau **eine** Akzentfarbe aktiv (umschaltbar unter *Profil & Einst
 - **Kontrastregel:** Auf gefüllten Akzentflächen (`--acc-btn` / `--grad-cta`) steht ausschließlich `var(--acc-ink)` — niemals hartcodiertes `#FFFFFF` auf Neon-Grün.
 
 ## Open Top Stage & Atmosphärische Hintergrundbeleuchtung
-- `#app::before` projiziert einen subtilen radialen Lichtkegel (`--stage-glow-1` / `--stage-glow-2`), der nahtlos in `--s-0` (`#0B0B0D` Dark / `#F2F2F4` Light) ausläuft.
-- `.top-stage` ist bewusst **rahmenlos und transparent** (ohne Kartenbox): Halbkreis-Gauge (Readiness / Wochenziel) links, Studio-3D-Athlet rechts und offener 7-Tage-Streifen (`.open-week-strip`) darunter.
+- `#app::before` und `#app::after` projizieren weiche mehrstufige radiale Lichtkegel (`--stage-glow-1` / `--stage-glow-2`) oben und ultradezent unten, die nahtlos in `--s-0` auslaufen (`pointer-events: none; z-index: -1;` innerhalb `#app { isolation: isolate; }`, ohne Klicks zu blockieren oder `main` einen Stacking Context aufzuzwingen).
+- `.top-stage` ist bewusst **rahmenlos und transparent** (ohne Kartenbox): Halbkreis-Gauge (Readiness / Wochenziel) links, Studio-3D-Athlet rechts, optionale Konturen (`.stage-contours`, `0.16` Dark / `0.11` Light), kompakter Trophäen-Pill-Button (`.stage-trophy-btn`) in `.top-stage-actions` und offener 7-Tage-Streifen (`.open-week-strip`) darunter.
 - **Layered Open Top Stage (`.stage-layered`):** Kinetische SVG-Linien (`.stage-kinetic-ribbon`), radial maskierte Hintergrund-Athletenfigur (`.stage-bg-figure` / `.stage-bg-rim` / `.stage-bg-img`) und vorgezogener Gauge-Overlay (`.stage-arc-overlay`) mit dezentem translucentem Halo hinter dem Score (`.stage-arc-readout`). Im Light Mode wird die Figur dezent entsättigt (`grayscale`, `opacity: 0.22`) eingeblendet.
+- `.editorial-kicker` gliedert Bereiche über eine feine, nach rechts auslaufende Hairline-Trennlinie.
 
 ## Makro-Semantik-Tokens (`Nutrition.jsx`)
 Zentrale Tokens pro Modus/Akzent steuern Donut-Segmente (`.nut-donut-seg`), Icon-Badges (`.nut-macro-ico`), Werte und Fortschrittsbalken (`.nut-macro-bar`):
@@ -30,9 +31,15 @@ Zentrale Tokens pro Modus/Akzent steuern Donut-Segmente (`.nut-donut-seg`), Icon
 - **Mein Kalender (`.cal-modern`):** Kompakte Filterleiste (`.cal-filter-bar`) mit Monatsstep und Aktivitätsfiltern, 7-Spalten-Kachelraster (`.cal-tile-grid` mit `.cal-dot-str` / `.cal-dot-run` / `.cal-dot-hab`) und Tages-Agenda (`.cal-agenda-card`). Eingebettet in `.cal-embed` ohne doppelten Kartenrahmen.
 
 ## Schwarz ↔ Weiß-Inversion (`.card-invert`) & Offene Blöcke (`.block-transparent`)
-- **Dark Mode `.card-invert`:** Helle Elfenbein-Fläche (`#F2F3EE`), tiefe Schrift (`#0B0B0D` / `#4A4A50`), dunkle Fortschrittsbalken und schwarzer `.circle-arrow-btn` (`40×40`).
-- **Light Mode `.card-invert`:** Tiefes Obsidian (`#111114`), helle Schrift (`#F5F5F7` / `#B4B4BC`), Akzent-Fortschrittsbalken und weißer `.circle-arrow-btn`.
+- **Dark Mode `.card-invert`:** Skulpturale **Alabaster-Platin-Fläche** (`#F5F6F0` → `#E9EBE2` → `#DCDED4`) mit subtilem radialem Akzent-Schimmer oben rechts (`color-mix(in srgb, var(--acc) 9%, transparent)`), weißer Lichtkante, tiefen Schriften (`#0D0E12` / `#474952`), dunklen Fortschrittsbalken (`#0D0E12`) und schwarzem `.circle-arrow-btn` (`40×40`).
+- **Light Mode `.card-invert`:** Satte **Obsidian-Graphit-Fläche** (`#212228` → `#14151A` → `#0B0C0F`) mit radialem Akzent-Schimmer (`18%`), heller Schrift (`#F5F5F7` / `#B4B4BC`), Akzent-Fortschrittsbalken (`var(--acc-btn)`) und weißem `.circle-arrow-btn`.
 - `.block-transparent` hält sekundäre Bereiche luftig ohne Rahmen/Schatten.
+
+## Start Sheet, Completion Modal, Aktivitätsringe & Trophäen
+- **Start Sheet (`.sheet.launch-sheet`):** Dunkler Obsidian-Einstieg (`.launch-hero-card` auf `#0C0D10`, maskiertes `mix-blend-mode: lighten`-Athletenbild, `var(--acc-btn)`/`var(--acc-ink)`-Pfeilkreis), kompakte Aktionszeilen (`.launch-row`) und zweispaltige Sekundärleiste (`.launch-foot-row`).
+- **Completion Modal (`.complete-card`):** Vollflächige Akzent-Feierkarte (`var(--acc-btn)` / `var(--acc-ink)`), dunkler Check-Kern (`#141519`), 3-Spalten-Metrik-Pills, optionales Trophäen-Banner und sanfte `completePop`-Animation (respektiert `prefers-reduced-motion`).
+- **Daily Activity Rings (`.dar-card`):** Dreifacher konzentrischer SVG-Ring (`144px`, `stroke-dasharray`/`stroke-dashoffset` smooth transition) neben tabellarischen Metriken; unter `350px` zentriert gestapelt.
+- **Trophäen (`.trophy-panel`):** Kompakte Zusammenfassung mit `var(--acc-btn)`/`var(--acc-ink)`-Badge, horizontal scrollbaren Kategorie-Pills (`.trophy-cats`) und 2-Spalten-Kartenraster (`.trophy-grid`) mit klarem Unlocked/Locked-Kontrast.
 
 ## 3D-Figuren-Blendregeln
 - Studio-3D-Renderings (dunkles Graphit auf tiefschwarzem Grund) nutzen im Dark Mode `mix-blend-mode: lighten` kombiniert mit radialem/linearem CSS-Mask-Fade, sodass keine harten Bildkanten sichtbar sind.

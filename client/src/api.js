@@ -221,6 +221,12 @@ const serverApi = {
     req(`/users/${id}/coach/apply-action`, { method: 'POST', body: { kind, payload } }),
   coachChat: (id, message, sessionId) =>
     req(`/users/${id}/coach/chat`, { method: 'POST', body: { message, sessionId } }),
+  kellyMessages: id => req(`/users/${id}/kelly/messages`),
+  clearKellyMessages: id => req(`/users/${id}/kelly/messages`, { method: 'DELETE' }),
+  kellyContext: id => req(`/users/${id}/kelly/context`),
+  kellyReadDoc: (id, filename) => req(`/users/${id}/kelly/context/${encodeURIComponent(filename)}`),
+  kellySaveDoc: (id, filename, content) =>
+    req(`/users/${id}/kelly/context`, { method: 'POST', body: { filename, content } }),
   tokens: id => req(`/users/${id}/tokens`),
   createToken: (id, name) => req(`/users/${id}/tokens`, { method: 'POST', body: { name } }),
   revokeToken: (id, tokenId) => req(`/users/${id}/tokens/${tokenId}`, { method: 'DELETE' }),

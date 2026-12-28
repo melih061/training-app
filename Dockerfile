@@ -17,6 +17,10 @@ ENV NODE_ENV=production
 ENV PORT=8080
 # the database lives on the mounted volume, never in the image
 ENV DATA_DIR=/data
+# Default Kelly knowledge base shipped in the image.
+# To persist/edit docs across deploys, mount a volume (e.g. /data/kelly-context)
+# and set KELLY_CONTEXT_DIR=/data/kelly-context.
+ENV KELLY_CONTEXT_DIR=/app/server/kelly-context
 
 COPY package.json package-lock.json ./
 COPY server/package.json server/

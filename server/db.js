@@ -322,6 +322,25 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 3,
+    name: 'kelly_chat_messages',
+    up: () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS kelly_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'local',
+          actions_json TEXT NOT NULL DEFAULT '[]',
+          matched_docs_json TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_kelly_messages_user_ts ON kelly_messages(user_id, created_at ASC, id ASC);
+      `);
+    },
+  },
 ];
 
 export function runMigrations() {
@@ -604,6 +623,68 @@ export function upsertSavedMeal(userId, meal) {
 export function removeSavedMeal(userId, mealId) {
   const res = db.prepare('DELETE FROM saved_meals WHERE user_id = ? AND id = ?').run(userId, mealId);
   return res.changes > 0;
+}
+
+/* ── kelly chat messages ── */
+
+function safeParseArray(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapKellyMessage(row) {
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    role: row.role,
+    content: row.content,
+    source: row.source || 'local',
+    actions: safeParseArray(row.actions_json),
+    matchedDocs: safeParseArray(row.matched_docs_json),
+    createdAt: Number(row.created_at) || 0,
+  };
+}
+
+export function listKellyMessages(userId, limit = 80) {
+  const safeLimit = Math.max(1, Math.min(200, Math.round(Number(limit) || 80)));
+  const rows = db.prepare(
+    `SELECT id, user_id, role, content, source, actions_json, matched_docs_json, created_at
+     FROM (
+       SELECT id, user_id, role, content, source, actions_json, matched_docs_json, created_at
+       FROM kelly_messages
+       WHERE user_id = ?
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?
+     )
+     ORDER BY created_at ASC, id ASC`
+  ).all(userId, safeLimit);
+  return rows.map(mapKellyMessage);
+}
+
+export function appendKellyMessage(userId, { role, content, source = 'local', actions = [], matchedDocs = [], createdAt = Date.now() }) {
+  const safeRole = role === 'assistant' ? 'assistant' : 'user';
+  const safeSource = String(source || 'local').slice(0, 32);
+  const safeContent = String(content ?? '').slice(0, 12000);
+  const safeActions = Array.isArray(actions) ? actions : [];
+  const safeDocs = Array.isArray(matchedDocs) ? matchedDocs : [];
+  const ts = Number.isFinite(Number(createdAt)) && Number(createdAt) > 0 ? Math.round(Number(createdAt)) : Date.now();
+  const { lastInsertRowid } = db.prepare(
+    `INSERT INTO kelly_messages (user_id, role, content, source, actions_json, matched_docs_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(userId, safeRole, safeContent, safeSource, JSON.stringify(safeActions), JSON.stringify(safeDocs), ts);
+  const row = db.prepare(
+    'SELECT id, user_id, role, content, source, actions_json, matched_docs_json, created_at FROM kelly_messages WHERE id = ?'
+  ).get(lastInsertRowid);
+  return mapKellyMessage(row);
+}
+
+export function clearKellyMessages(userId) {
+  const res = db.prepare('DELETE FROM kelly_messages WHERE user_id = ?').run(userId);
+  return res.changes;
 }
 
 export function seedIfEmpty() {

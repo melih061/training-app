@@ -22,6 +22,9 @@ import {
 } from '../../shared/validate.js';
 import { parseBackup } from '../../shared/backup.js';
 import { buildCustomSplit, PLAN_TEMPLATES } from '../../shared/seed-data.js';
+import { buildLocalKellyReply, DEFAULT_KELLY_KNOWLEDGE } from '../../shared/kelly.js';
+import { computeTrophies } from '../../shared/trophies.js';
+import { listContextDocs, readContextDoc, retrieveRelevantContext, saveContextDoc } from '../kelly-context.js';
 
 let passed = 0;
 let failed = 0;
@@ -501,16 +504,17 @@ try {
   seedIfEmpty();
   runMigrations(); // idempotent re-run check
 
-  check('getDbInfo reports schema version 2 and new tables', () => {
+  check('getDbInfo reports schema version 3 and kelly_messages table', () => {
     const info = getDbInfo();
     assert.equal(info.engine, 'sqlite');
     assert.equal(info.file, 'training.db');
-    assert.equal(info.schemaVersion, 2);
-    assert.ok(info.tables >= 18);
+    assert.equal(info.schemaVersion, 3);
+    assert.ok(info.tables >= 19);
     assert.ok(info.tableNames.includes('schema_migrations'));
     assert.ok(info.tableNames.includes('daily_checkins'));
     assert.ok(info.tableNames.includes('workout_feedback'));
     assert.ok(info.tableNames.includes('saved_meals'));
+    assert.ok(info.tableNames.includes('kelly_messages'));
   });
 
   const users = db.prepare('SELECT id FROM users ORDER BY id ASC').all();
@@ -563,12 +567,285 @@ try {
     assert.equal(listSavedMeals(u2).length, 1);
   });
 
+  check('kelly_messages CRUD orders chronologically, isolates users and clears cleanly', () => {
+    const { appendKellyMessage, listKellyMessages, clearKellyMessages } = dbMod;
+    assert.deepEqual(listKellyMessages(u1), []);
+
+    const m1 = appendKellyMessage(u1, {
+      role: 'user',
+      content: 'Wie plane ich Zone 2?',
+      source: 'user',
+      actions: [],
+      matchedDocs: [],
+      createdAt: 1000,
+    });
+    const m2 = appendKellyMessage(u1, {
+      role: 'assistant',
+      content: 'Etwa 80 % locker in Zone 2.',
+      source: 'local',
+      actions: [{ id: 'a1', kind: 'note', title: 'Test' }],
+      matchedDocs: [{ filename: '03-laufen-ausdauer.md', title: 'Laufen, Zone 2 & Hybrid-Ausdauer' }],
+      createdAt: 2000,
+    });
+    appendKellyMessage(u2, { role: 'user', content: 'Andere Nutzerin', source: 'user', createdAt: 1500 });
+
+    const list1 = listKellyMessages(u1, 10);
+    assert.equal(list1.length, 2);
+    assert.equal(list1[0].id, m1.id);
+    assert.equal(list1[1].id, m2.id);
+    assert.equal(list1[1].source, 'local');
+    assert.equal(list1[1].actions.length, 1);
+    assert.equal(list1[1].matchedDocs[0].filename, '03-laufen-ausdauer.md');
+
+    const latestOnly = listKellyMessages(u1, 1);
+    assert.equal(latestOnly.length, 1);
+    assert.equal(latestOnly[0].id, m2.id);
+
+    assert.equal(listKellyMessages(u2).length, 1);
+    assert.equal(clearKellyMessages(u1), 2);
+    assert.equal(listKellyMessages(u1).length, 0);
+    assert.equal(listKellyMessages(u2).length, 1);
+  });
+
   db.close();
 } finally {
   if (prevDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = prevDataDir;
   rmSync(tmpDir, { recursive: true, force: true });
 }
+
+console.log('\n## kelly-context & shared kelly');
+const emojiRe = /\p{Extended_Pictographic}/u;
+
+check('default kelly-context docs list cleanly with README excluded from injection', () => {
+  const docs = listContextDocs();
+  assert.ok(docs.length >= 6, `expected >= 6 docs, got ${docs.length}`);
+  const byName = Object.fromEntries(docs.map(d => [d.filename, d]));
+  assert.equal(byName['00-persona.md'].injectable, true);
+  assert.equal(byName['01-krafttraining.md'].injectable, true);
+  assert.equal(byName['02-ernaehrung-makros.md'].injectable, true);
+  assert.equal(byName['03-laufen-ausdauer.md'].injectable, true);
+  assert.equal(byName['04-erholung-readiness.md'].injectable, true);
+  assert.equal(byName['README.md'].injectable, false);
+});
+
+check('retrieveRelevantContext always includes 00-persona.md first and ranks matches', () => {
+  const run = retrieveRelevantContext('Wie laufe ich Zone 2 und Intervalle?');
+  assert.equal(run.matchedDocs[0].filename, '00-persona.md');
+  assert.ok(run.matchedDocs.some(d => d.filename === '03-laufen-ausdauer.md'));
+  assert.ok(run.systemText.includes('00-persona.md'));
+  assert.ok(run.totalDocs >= 5);
+
+  const nut = retrieveRelevantContext('Wie berechne ich meinen adaptiven TDEE und Protein?');
+  assert.equal(nut.matchedDocs[0].filename, '00-persona.md');
+  assert.equal(nut.matchedDocs[1].filename, '02-ernaehrung-makros.md');
+});
+
+check('kelly-context rejects path traversal and oversized saves', () => {
+  assert.throws(() => readContextDoc('../db.js'));
+  assert.throws(() => readContextDoc('sub/00-persona.md'));
+  assert.throws(() => readContextDoc('..\\00-persona.md'));
+  assert.throws(() => saveContextDoc('../evil.md', '# Bad'));
+  assert.throws(() => saveContextDoc('sub/file.md', '# Bad'));
+  assert.throws(() => saveContextDoc('notes.txt', '# Bad'));
+  assert.throws(() => saveContextDoc('too-big.md', 'a'.repeat(33 * 1024)));
+});
+
+const tmpCtxDir = mkdtempSync(join(tmpdir(), 'kelly-ctx-test-'));
+try {
+  check('saveContextDoc persists valid markdown doc in isolated dir', () => {
+    const saved = saveContextDoc('99-notizen.md', '# Eigene Notizen\n\nImmer sauber aufwärmen.', tmpCtxDir);
+    assert.equal(saved.filename, '99-notizen.md');
+    assert.equal(saved.title, 'Eigene Notizen');
+    assert.equal(saved.injectable, true);
+    const reread = readContextDoc('99-notizen.md', tmpCtxDir);
+    assert.ok(reread.content.includes('Immer sauber aufwärmen.'));
+    const listed = listContextDocs(tmpCtxDir);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].filename, '99-notizen.md');
+  });
+} finally {
+  rmSync(tmpCtxDir, { recursive: true, force: true });
+}
+
+check('DEFAULT_KELLY_KNOWLEDGE covers 00..04 with zero emojis', () => {
+  assert.equal(DEFAULT_KELLY_KNOWLEDGE.length, 5);
+  for (const doc of DEFAULT_KELLY_KNOWLEDGE) {
+    assert.equal(doc.injectable, true);
+    assert.equal(emojiRe.test(doc.title), false, `emoji in title ${doc.filename}`);
+    assert.equal(emojiRe.test(doc.content), false, `emoji in content ${doc.filename}`);
+  }
+});
+
+check('buildLocalKellyReply supports all 1-tap actions and knowledge answers without emojis', () => {
+  const ctx = {
+    user: { macros: { kcal: 2200, prot: 165, carb: 240, fat: 65 } },
+    readiness: { score: 82, label: 'Optimal' },
+    nutritionToday: [{ kcal: 1100, prot: 95, carb: 100, fat: 30 }],
+    adaptiveTDEE: { ready: true, estimatedTdee: 2550, confidence: 'hoch' },
+    dailyToday: { sleepH: 7.5, energy: 4, soreness: 2, waterMl: 2000 },
+    recentActivities: [{ title: 'Rhein-Runde', date: '2026-12-27', distanceM: 6000, avgPaceS: 330 }],
+  };
+
+  const p = buildLocalKellyReply('Setze Protein auf 195 g', ctx);
+  assert.equal(p.actions[0].kind, 'macros_update');
+  assert.equal(p.actions[0].payload.prot, 195);
+  assert.equal(emojiRe.test(p.reply), false);
+
+  const k = buildLocalKellyReply('Ändere auf 2400 kcal', ctx);
+  assert.equal(k.actions[0].kind, 'macros_update');
+  assert.equal(k.actions[0].payload.kcal, 2400);
+
+  const d = buildLocalKellyReply('Deload an', ctx);
+  assert.equal(d.actions[0].kind, 'deload_toggle');
+  assert.equal(d.actions[0].payload.enabled, true);
+
+  const r = buildLocalKellyReply('Pause auf 150 s', ctx);
+  assert.equal(r.actions[0].kind, 'prefs_update');
+  assert.equal(r.actions[0].payload.uiConfig.defaultRestSec, 150);
+
+  const ui = buildLocalKellyReply('Kompakt und RIR aus', ctx);
+  assert.equal(ui.actions[0].kind, 'prefs_update');
+  assert.equal(ui.actions[0].payload.uiConfig.compactWorkout, true);
+  assert.equal(ui.actions[0].payload.uiConfig.hideRir, true);
+
+  const m = buildLocalKellyReply('Logge 250 g Magerquark', ctx);
+  assert.equal(m.actions[0].kind, 'add_nutrition');
+  assert.equal(m.actions[0].payload.prot, 29);
+
+  const w = buildLocalKellyReply('Trage einen Whey Shake ein', ctx);
+  assert.equal(w.actions[0].kind, 'add_nutrition');
+  assert.equal(w.actions[0].payload.prot, 25);
+
+  const qRir = buildLocalKellyReply('Wie nutze ich RIR und Double Progression?', ctx);
+  assert.equal(qRir.actions.length, 0);
+  assert.ok(qRir.reply.includes('RIR'));
+  assert.ok(qRir.matchedDocs.some(doc => doc.filename === '01-krafttraining.md'));
+  assert.equal(emojiRe.test(qRir.reply), false);
+
+  const qRun = buildLocalKellyReply('Was bringt Zone 2 beim Laufen?', ctx);
+  assert.ok(qRun.reply.includes('Zone 2'));
+  assert.ok(qRun.matchedDocs.some(doc => doc.filename === '03-laufen-ausdauer.md'));
+  assert.equal(emojiRe.test(qRun.reply), false);
+
+  const qTdee = buildLocalKellyReply('Wie funktioniert der adaptive TDEE?', ctx);
+  assert.ok(qTdee.reply.includes('2550'));
+  assert.ok(qTdee.matchedDocs.some(doc => doc.filename === '02-ernaehrung-makros.md'));
+
+  const qSleep = buildLocalKellyReply('Wie hängen Schlaf und Readiness zusammen?', ctx);
+  assert.ok(qSleep.reply.includes('7–9'));
+  assert.ok(qSleep.matchedDocs.some(doc => doc.filename === '04-erholung-readiness.md'));
+
+  const qKelly = buildLocalKellyReply('Wer bist du, Kelly, und wie funktioniert Hermes?', ctx);
+  assert.ok(qKelly.reply.includes('Kelly'));
+  assert.ok(qKelly.matchedDocs.some(doc => doc.filename === '00-persona.md'));
+});
+
+console.log('\n## trophies engine');
+check('computeTrophies handles empty input safely with 12 locked items', () => {
+  const res = computeTrophies({});
+  assert.equal(res.totalCount, 12);
+  assert.equal(res.items.length, 12);
+  assert.equal(res.unlockedCount, 0);
+  assert.ok(res.nextUp && res.nextUp.unlocked === false);
+  for (const item of res.items) {
+    assert.equal(item.unlocked, false);
+    assert.equal(item.pct, 0);
+    assert.equal(Number.isInteger(item.pct), true);
+  }
+});
+
+check('computeTrophies unlocks expected trophies, ignores warmups, avoids double-count and selects nextUp', () => {
+  const workingSet = { kg: 100, reps: 10, setType: 'working' };
+  const warmupSet = { kg: 60, reps: 10, setType: 'warmup' };
+  const res = computeTrophies({
+    logs: {
+      okA: {
+        bench: {
+          history: [
+            { date: '2026-12-21', sets: [warmupSet, ...Array.from({ length: 6 }, () => workingSet)] }, // 6000 kg, 6 sets
+          ],
+        },
+        row: {
+          history: [
+            { date: '2026-12-23', sets: Array.from({ length: 5 }, () => workingSet) }, // 5000 kg, 5 sets
+          ],
+        },
+        squat: {
+          history: [
+            { date: '2026-12-25', sets: Array.from({ length: 90 }, () => ({ kg: 20, reps: 5, setType: 'working' })) }, // 9000 kg, 90 sets -> total 20000 kg, 101 sets
+          ],
+        },
+      },
+    },
+    sessions: [
+      // Overlapping session totals must not double-count volume or sets
+      { date: '2026-12-21', day_id: 'okA', sets: 6, volume: 6000, completed: 1, minutes: 50 },
+      { date: '2026-12-23', day_id: 'okA', sets: 5, volume: 5000, completed: 1, minutes: 45 },
+    ],
+    activities: [
+      { id: 1, date: '2026-12-24', type: 'run', distanceKm: 6.2, durationS: 2100 },
+    ],
+    habits: {
+      '2026-12-27': { protein: true },
+    },
+    dailyToday: { date: '2026-12-27', waterMl: 3000 },
+    user: { prefs: { habits: { waterL: 3.0 } } },
+    streak: { count: 7, weeks: 1 },
+    prs: [
+      { name: 'Bankdrücken', kg: 100 },
+      { name: 'Rudern', kg: 100 },
+      { name: 'Kniebeuge', kg: 120 },
+    ],
+    week: [
+      { dow: 1, id: 'okA' },
+      { dow: 2, id: 'rest' },
+      { dow: 3, id: 'ukA' },
+      { dow: 4, id: 'rest' },
+      { dow: 5, id: 'okB' },
+      { dow: 6, id: 'rest' },
+      { dow: 0, id: 'ukB' },
+    ],
+  });
+
+  const byId = Object.fromEntries(res.items.map(t => [t.id, t]));
+  assert.equal(byId.first_workout.unlocked, true);
+  assert.equal(byId.streak_7.unlocked, true);
+  assert.equal(byId.vol_10t.unlocked, true);
+  assert.equal(byId.vol_10t.current, 20000);
+  assert.equal(byId.vol_50t.unlocked, false);
+  assert.equal(byId.vol_50t.pct, 40);
+  assert.equal(byId.sets_100.unlocked, true);
+  assert.equal(byId.sets_100.current, 101);
+  assert.equal(byId.pr_hunter.unlocked, true);
+  assert.equal(byId.pr_hunter.current, 3);
+  assert.equal(byId.first_run.unlocked, true);
+  assert.equal(byId.run_5k.unlocked, true);
+  assert.equal(byId.run_50k.unlocked, false);
+  assert.equal(byId.run_50k.pct, 12);
+  assert.equal(byId.week_warrior.unlocked, false);
+  assert.equal(byId.week_warrior.current, 3);
+  assert.equal(byId.week_warrior.target, 4);
+  assert.equal(byId.week_warrior.pct, 75);
+  assert.equal(byId.weeks_4.unlocked, false);
+  assert.equal(byId.weeks_4.pct, 25);
+  assert.equal(byId.fuel_pro.unlocked, true);
+  assert.equal(res.unlockedCount, 8);
+  assert.equal(res.nextUp.id, 'week_warrior');
+  assert.equal(res.nextUp.pct, 75);
+});
+
+check('computeTrophies keeps zero emojis across all German copy', () => {
+  const allowedIcons = new Set(['bolt', 'trophy', 'flame', 'dumbbell', 'run', 'drop', 'spark', 'check']);
+  const res = computeTrophies({});
+  for (const t of res.items) {
+    assert.ok(allowedIcons.has(t.icon), `unexpected icon ${t.icon}`);
+    assert.equal(emojiRe.test(t.title), false, `emoji in title ${t.id}`);
+    assert.equal(emojiRe.test(t.desc), false, `emoji in desc ${t.id}`);
+    assert.equal(emojiRe.test(t.category), false, `emoji in category ${t.id}`);
+    assert.equal(emojiRe.test(t.progressLabel), false, `emoji in progressLabel ${t.id}`);
+  }
+});
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

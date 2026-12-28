@@ -1,23 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../state/AppState.jsx';
 import { api, IS_LOCAL } from '../api.js';
 import { computeWeightTrend } from '../../../shared/report.js';
 import { computeRunningPRs, formatDuration, formatPace } from '../../../shared/gps.js';
 import { weekStart } from '../../../shared/analytics.js';
+import { computeTrophies } from '../../../shared/trophies.js';
 import LineChart from '../components/LineChart.jsx';
 import StrengthTab from '../components/progress/StrengthTab.jsx';
 import AnalysisTab from '../components/progress/AnalysisTab.jsx';
 import HistoryTab from '../components/progress/HistoryTab.jsx';
+import TrophiesPanel from '../components/TrophiesPanel.jsx';
 import Science from './Science.jsx';
 import { IconChevronDown, IconKey, IconRun, IconTrash } from '../components/Icons.jsx';
 
 const BACKUP_TS_KEY = 'ta_last_backup_ts';
 
-export default function Progress({ sub: subProp, setSub: setSubProp, onOpenGpsNew, onOpenMapTab, onViewActivity }) {
+export default function Progress({ sub: subProp, setSub: setSubProp, trophies: trophiesProp, onOpenGpsNew, onOpenMapTab, onViewActivity }) {
   const { state, userId, addWeight, addMeasurement, deleteActivity, importBackup, updateProfile, showToast } = useApp();
   const [localSub, setLocalSub] = useState('Kraft');
   const sub = subProp ?? localSub;
   const setSub = setSubProp ?? setLocalSub;
+  const computedTrophies = useMemo(() => {
+    if (trophiesProp) return trophiesProp;
+    if (!state) return { items: [], unlockedCount: 0, totalCount: 12, nextUp: null };
+    return computeTrophies({
+      logs: state.logs, sessions: state.sessions, activities: state.activities,
+      habits: state.habits, streak: state.streak, prs: state.prs,
+      plan: state.plan, week: state.week, dailyToday: state.dailyToday, user: state.user,
+    });
+  }, [trophiesProp, state]);
+  const trophies = trophiesProp || computedTrophies;
   const [weeks, setWeeks] = useState(4);
   const [analytics, setAnalytics] = useState(null);
   const [workouts, setWorkouts] = useState(null);
@@ -165,8 +177,8 @@ export default function Progress({ sub: subProp, setSub: setSubProp, onOpenGpsNe
     <div className="stack">
       {/* Sub-navigation + contextual Timeframe */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div className="seg" role="tablist" aria-label="Fortschritt-Bereiche">
-          {['Kraft', 'Läufe', 'Analyse', 'Verlauf', 'Wissen'].map(t => (
+        <div className="seg seg-scroll" role="tablist" aria-label="Fortschritt-Bereiche">
+          {['Kraft', 'Läufe', 'Trophäen', 'Analyse', 'Verlauf', 'Wissen'].map(t => (
             <button key={t} role="tab" aria-selected={sub === t}
               className={`seg-btn${sub === t ? ' active' : ''}`} onClick={() => setSub(t)}>
               {t}
@@ -385,6 +397,8 @@ export default function Progress({ sub: subProp, setSub: setSubProp, onOpenGpsNe
           </section>
         );
       })()}
+
+      {sub === 'Trophäen' && <TrophiesPanel trophies={trophies} />}
 
       {sub === 'Wissen' && <Science />}
 

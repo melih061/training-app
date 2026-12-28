@@ -35,10 +35,31 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
-/* Same-origin only: the API and the client are served from one host, so there
-   is no reason to let another site call this API with the session cookie. */
-if (process.env.CORS_ORIGIN) {
-  app.use(cors({ origin: process.env.CORS_ORIGIN, credentials: true }));
+/* Same-origin by default; allow APP_DOMAIN and comma-separated CORS_ORIGIN when set. */
+function parseAllowedOrigins() {
+  const raw = [
+    ...(process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : []),
+    ...(process.env.APP_DOMAIN ? [process.env.APP_DOMAIN] : []),
+  ];
+  const allowed = new Set();
+  for (const item of raw) {
+    const trimmed = item.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    if (/^https?:\/\//i.test(trimmed)) {
+      try { allowed.add(new URL(trimmed).origin); } catch { /* ignore invalid */ }
+    } else {
+      allowed.add(`https://${trimmed}`);
+    }
+  }
+  return [...allowed];
+}
+
+const allowedOrigins = parseAllowedOrigins();
+if (allowedOrigins.length > 0) {
+  app.use(cors({
+    origin: (orig, cb) => cb(null, !orig || allowedOrigins.includes(orig)),
+    credentials: true,
+  }));
 }
 app.use(express.json({ limit: '10mb' }));
 app.use(attachUser);
@@ -60,7 +81,11 @@ for (const router of [stateRouter, planRouter, logsRouter, weightsRouter, nutrit
   app.use('/api/users', requireAuth, router);
 }
 
-app.get('/api/health', (req, res) => res.json({ ok: true, db: getDbInfo() }));
+app.get('/api/health', (req, res) => res.json({
+  ok: true,
+  db: getDbInfo(),
+  appDomain: process.env.APP_DOMAIN || null,
+}));
 
 /* unknown API paths must not fall through to the SPA fallback below */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpunkt nicht gefunden' }));

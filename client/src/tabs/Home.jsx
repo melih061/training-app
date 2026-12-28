@@ -10,6 +10,7 @@ import {
 import { QUOTES } from '../data/nutrition.js';
 import TopStageHero from '../components/TopStageHero.jsx';
 import ActivityCalendarCard from '../components/ActivityCalendarCard.jsx';
+import DailyActivityRingsCard from '../components/DailyActivityRingsCard.jsx';
 import Sparkline from '../components/Sparkline.jsx';
 import RecentActivitiesFeed from '../components/RecentActivitiesFeed.jsx';
 import { IconArrowUpRight, IconCamera, IconChevronRight, IconPlay } from '../components/Icons.jsx';
@@ -26,6 +27,9 @@ export default function Home({
   onOpenGps,
   onViewActivity,
   onOpenSplit,
+  onOpenTrophies,
+  trophiesUnlocked = 0,
+  trophiesTotal = 12,
   insight,
   readiness,
 }) {
@@ -283,6 +287,9 @@ export default function Home({
         weekDays={weekDays}
         selectedDow={selectedDow}
         onSelectDow={dow => setSelectedDow(prev => (prev === dow ? null : dow))}
+        onOpenTrophies={onOpenTrophies}
+        trophiesUnlocked={trophiesUnlocked}
+        trophiesTotal={trophiesTotal}
       />
 
       {/* Selected Day Preview Bar or Inline Week Schedule Editor */}
@@ -775,6 +782,8 @@ export default function Home({
         </div>
       </section>
 
+      <div className="editorial-kicker"><span>Übersicht &amp; Aktivität</span></div>
+
       {/* 4. Mein Kalender + 3-Month Dot-Matrix Activity Calendar Toggle */}
       <ActivityCalendarCard
         userId={userId}
@@ -789,7 +798,19 @@ export default function Home({
         onViewPlan={onViewPlan}
       />
 
-      {/* 5. Unified Progress Feed: 3 latest activities with sharp mini graphics + expand toggle */}
+      {/* 5. Daily Activity Rings (Sätze/Basics, Kalorien, Wasser) */}
+      <DailyActivityRingsCard
+        activityCurrent={todayPlan ? todayStats.sets : habitsDone}
+        activityGoal={todayPlan ? Math.max(1, todayPlan.sets) : HABITS.length}
+        activityLabel={todayPlan ? 'Sätze' : 'Basics'}
+        kcalCurrent={loggedKcal}
+        kcalGoal={kcalGoal}
+        waterL={waterMl / 1000}
+        waterGoalL={waterGoalL}
+        onSeeAll={onOpenProgress}
+      />
+
+      {/* 6. Unified Progress Feed: 3 latest activities with sharp mini graphics + expand toggle */}
       <RecentActivitiesFeed
         items={recentActivities}
         onSelectRun={handleSelectRun}

@@ -1,5 +1,5 @@
 -- Training App - Complete SQLite Schema Blueprint
--- Version: 2 (daily_checkins_feedback_saved_meals)
+-- Version: 3 (kelly_chat_messages)
 --
 -- Notes for future Postgres / Supabase migration:
 --   - INTEGER PRIMARY KEY AUTOINCREMENT -> BIGSERIAL / GENERATED ALWAYS AS IDENTITY
@@ -282,3 +282,18 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
   resolved_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_user_status ON coach_proposals(user_id, status);
+
+-- ── Kelly Chat Messages ──────────────────────────────────────────────────
+
+-- Migration 3: persistent chat history for Kelly
+CREATE TABLE IF NOT EXISTS kelly_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'local',
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  matched_docs_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kelly_messages_user_ts ON kelly_messages(user_id, created_at ASC, id ASC);

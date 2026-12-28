@@ -2,10 +2,15 @@
    Draft-then-Approve Proposals, and Conversational Coach Actions. */
 
 import { Router } from 'express';
-import { db, getHabitsMap, getPlan, getSetLogs, getUser, getWeek, todayISO } from '../db.js';
+import {
+  appendKellyMessage, clearKellyMessages, db, getDailyCheckin, getHabitsMap, getPlan,
+  getRecentWorkoutFeedback, getSetLogs, getUser, getWeek, listKellyMessages, todayISO,
+} from '../db.js';
 import { createApiToken, listApiTokens, revokeApiToken } from '../auth.js';
+import { listContextDocs, readContextDoc, retrieveRelevantContext, saveContextDoc } from '../kelly-context.js';
 import { buildAnalytics } from '../../shared/report.js';
 import { computeAdaptiveTDEE, computeAthleteInsight, computeReadiness } from '../../shared/intelligence.js';
+import { buildLocalKellyReply } from '../../shared/kelly.js';
 import { BadRequest, macros as validateMacros, sanitizePrefs, weekSchedule } from '../../shared/validate.js';
 import { weekStart } from '../../shared/analytics.js';
 import { publicUser } from './users.js';
@@ -51,6 +56,8 @@ function buildCoachContextForUser(user) {
   const pendingProposals = db.prepare(
     "SELECT * FROM coach_proposals WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 10"
   ).all(user.id).map(mapProposal);
+  const dailyToday = getDailyCheckin(user.id, today);
+  const workoutFeedback = getRecentWorkoutFeedback(user.id, 5);
 
   const analytics = buildAnalytics({
     setLogs: getSetLogs(user.id),
@@ -66,7 +73,7 @@ function buildCoachContextForUser(user) {
     deloadWeeks: Array.isArray(prefs.deloadWeeks) ? prefs.deloadWeeks : [],
   });
 
-  const readiness = computeReadiness({ analytics, habits, nutritionToday, macros, today });
+  const readiness = computeReadiness({ analytics, habits, nutritionToday, macros, today, checkin: dailyToday });
   const insight = computeAthleteInsight({ analytics, plan, nutritionToday, macros, readiness, pendingProposals });
   const adaptiveTDEE = computeAdaptiveTDEE({ weights: weights.slice(-30), nutritionByDay, fallbackKcal: macros.kcal || 2200 });
 
@@ -77,6 +84,8 @@ function buildCoachContextForUser(user) {
     readiness,
     insight,
     adaptiveTDEE,
+    dailyToday,
+    workoutFeedback,
     analytics,
     plan,
     week,
@@ -85,6 +94,8 @@ function buildCoachContextForUser(user) {
     recentActivities: activities,
     pendingProposals,
     hermesConfigured: Boolean(process.env.HERMES_URL && process.env.HERMES_API_KEY),
+    hermesModel: process.env.HERMES_MODEL || 'kelly-mac',
+    appDomain: process.env.APP_DOMAIN || null,
   };
 }
 
@@ -238,145 +249,77 @@ r.post('/:id/coach/apply-action', (req, res) => {
   res.json({ ok: true, result, user: publicUser(getUser(user.id)) });
 });
 
-/* ── Smart Local / Hermes Coach Chat ───────────────────────────────────── */
+/* ── Kelly Persistent Chat & Knowledge Context ─────────────────────────── */
 
-function buildLocalCoachReply(message, ctx) {
-  const text = String(message || '').toLowerCase();
-  const actions = [];
-  const curM = ctx.user.macros || { kcal: 2200, prot: 165, carb: 240, fat: 65 };
+const getKellyMeta = () => ({
+  hermesConfigured: Boolean(process.env.HERMES_URL && process.env.HERMES_API_KEY),
+  hermesModel: process.env.HERMES_MODEL || 'kelly-mac',
+  appDomain: process.env.APP_DOMAIN || null,
+});
 
-  // 1) Protein goal adjustment
-  const protMatch = text.match(/protein[^0-9]{0,16}(\d{2,3})\s*g?/i);
-  if (protMatch && /(setz|erhöh|änder|stell|auf|ziel|red|senk)/.test(text)) {
-    const newProt = Math.max(80, Math.min(350, Number(protMatch[1])));
-    const carbDelta = Math.round(((curM.prot - newProt) * 4) / 4);
-    const newCarb = Math.max(50, Math.min(800, curM.carb + carbDelta));
-    actions.push({
-      id: `act-prot-${newProt}`,
-      kind: 'macros_update',
-      title: `Proteinziel auf ${newProt} g setzen`,
-      summary: `Protein ${curM.prot} g → ${newProt} g · Carbs ${curM.carb} g → ${newCarb} g`,
-      payload: { kcal: curM.kcal, prot: newProt, carb: newCarb, fat: curM.fat },
-    });
-    return {
-      reply: `Alles klar. Ich passe dein Proteinziel auf **${newProt} g** an und gleiche die Kohlenhydrate automatisch auf **${newCarb} g** aus, damit die Kalorien (${curM.kcal} kcal) stabil bleiben.`,
-      actions,
-    };
-  }
+r.get('/:id/kelly/messages', (req, res) => {
+  const user = getUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
+  const limit = Math.max(1, Math.min(200, Math.round(Number(req.query.limit) || 80)));
+  const meta = getKellyMeta();
+  res.json({
+    messages: listKellyMessages(user.id, limit),
+    hermesConfigured: meta.hermesConfigured,
+    model: meta.hermesModel,
+    appDomain: meta.appDomain,
+  });
+});
 
-  // 2) Calorie goal adjustment
-  const kcalMatch = text.match(/(\d{3,4})\s*kcal/i);
-  if (kcalMatch && /(setz|erhöh|änder|stell|auf|ziel|defizit|senk)/.test(text)) {
-    const newKcal = Math.max(1200, Math.min(5500, Number(kcalMatch[1])));
-    const newCarb = Math.max(50, Math.round((newKcal - curM.prot * 4 - curM.fat * 9) / 4));
-    actions.push({
-      id: `act-kcal-${newKcal}`,
-      kind: 'macros_update',
-      title: `Kalorienziel auf ${newKcal} kcal setzen`,
-      summary: `Kcal ${curM.kcal} → ${newKcal} · Carbs ${curM.carb} g → ${newCarb} g`,
-      payload: { kcal: newKcal, prot: curM.prot, carb: newCarb, fat: curM.fat },
-    });
-    return {
-      reply: `Verstanden. Bei **${newKcal} kcal** halte ich Protein (${curM.prot} g) und Fett (${curM.fat} g) konstant und skaliere Carbs auf **${newCarb} g**.`,
-      actions,
-    };
-  }
+r.delete('/:id/kelly/messages', (req, res) => {
+  const user = getUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
+  clearKellyMessages(user.id);
+  res.json({ ok: true });
+});
 
-  // 3) Deload toggle
-  if (/deload/.test(text)) {
-    const enable = !/(aus|beend|deaktiv|normal)/.test(text);
-    actions.push({
-      id: `act-deload-${enable ? 1 : 0}`,
-      kind: 'deload_toggle',
-      title: enable ? 'Diese Woche als Deload markieren' : 'Deload-Markierung aufheben',
-      summary: enable ? 'Reduziert Zielvolumen und schützt vor Fehlalarm in der Analyse.' : 'Normale Trainingswoche aktivieren.',
-      payload: { enabled: enable },
-    });
-    return {
-      reply: enable
-        ? 'Gute Entscheidung bei hoher Ermüdung. Eine Deload-Woche (−30 % Volumen, RIR 3–4) baut systemische Erschöpfung ab, ohne Muskelmasse zu verlieren.'
-        : 'Ich nehme die Deload-Markierung für diese Woche wieder heraus.',
-      actions,
-    };
-  }
+r.get('/:id/kelly/context', (req, res) => {
+  const user = getUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
+  const meta = getKellyMeta();
+  res.json({
+    dir: 'server/kelly-context',
+    customDirConfigured: Boolean(process.env.KELLY_CONTEXT_DIR),
+    docs: listContextDocs(),
+    hermesConfigured: meta.hermesConfigured,
+    hermesModel: meta.hermesModel,
+    appDomain: meta.appDomain,
+  });
+});
 
-  // 4) Rest timer / UI config tweaks
-  const restMatch = text.match(/pause[^0-9]{0,16}(\d{2,3})\s*(s|sek|sec)?/i);
-  if (restMatch) {
-    const sec = Math.max(30, Math.min(300, Number(restMatch[1])));
-    actions.push({
-      id: `act-rest-${sec}`,
-      kind: 'prefs_update',
-      title: `Standard-Pause auf ${sec} s setzen`,
-      summary: `Übernimmt ${sec} Sekunden als Pausen-Timer nach Arbeitssätzen.`,
-      payload: { uiConfig: { defaultRestSec: sec } },
-    });
-    return {
-      reply: `Für Mehrgelenksübungen sind 120–180 s ideal für Kraft- & Hypertrophie-Reize. Soll ich die Standard-Pause auf **${sec} s** stellen?`,
-      actions,
-    };
-  }
+r.get('/:id/kelly/context/:filename', (req, res) => {
+  const user = getUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
+  const doc = readContextDoc(req.params.filename);
+  res.json({ doc });
+});
 
-  if (/(kompakt|rir.*aus|versteck.*rir|gewicht.*aus|versteck.*gewicht)/.test(text)) {
-    const uiPatch = {};
-    if (/rir.*aus|versteck.*rir/.test(text)) uiPatch.hideRir = true;
-    if (/kompakt/.test(text)) uiPatch.compactWorkout = true;
-    const hideWeight = /gewicht.*aus|versteck.*gewicht/.test(text) ? true : undefined;
-    actions.push({
-      id: 'act-ui-cfg',
-      kind: 'prefs_update',
-      title: 'Oberfläche anpassen',
-      summary: 'Aktiviert deine gewünschte UI-Einstellung sofort.',
-      payload: { ...(hideWeight !== undefined ? { hideWeight } : {}), ...(Object.keys(uiPatch).length ? { uiConfig: uiPatch } : {}) },
-    });
-    return {
-      reply: 'Ich habe die passende UI-Einstellung vorbereitet — ein Tipp auf „Anwenden“ schaltet sie live um.',
-      actions,
-    };
-  }
+r.post('/:id/kelly/context', (req, res) => {
+  const user = getUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
+  if (req.apiToken) return res.status(403).json({ error: 'Wissensdateien können nur direkt in der App bearbeitet werden' });
+  const doc = saveContextDoc(req.body?.filename, req.body?.content);
+  res.json({ doc, docs: listContextDocs() });
+});
 
-  // 5) Quick meal logging shortcut
-  if (/quark|skyr|shake|whey|protein/.test(text) && /(log|eintr|füg|gegessen|hatte)/.test(text)) {
-    const isShake = /shake|whey/.test(text);
-    const meal = isShake
-      ? { label: 'Whey Protein Shake (30 g)', kcal: 120, prot: 25, carb: 2, fat: 1, grams: 30 }
-      : { label: 'Magerquark / Skyr (250 g)', kcal: 165, prot: 29, carb: 10, fat: 1, grams: 250 };
-    actions.push({
-      id: `act-meal-${Date.now()}`,
-      kind: 'add_nutrition',
-      title: `${meal.label} loggen`,
-      summary: `${meal.kcal} kcal · ${meal.prot} g Protein · ${meal.carb} g KH · ${meal.fat} g F`,
-      payload: meal,
-    });
-    return {
-      reply: `Schnell erfasst: **${meal.label}** (${meal.kcal} kcal, ${meal.prot} g Protein). Tippe auf „Anwenden“, um es direkt für heute zu buchen.`,
-      actions,
-    };
-  }
-
-  // 6) General evidence-based status reply
-  const protLogged = ctx.nutritionToday.reduce((a, e) => a + (Number(e.prot) || 0), 0);
-  const kcalLogged = ctx.nutritionToday.reduce((a, e) => a + (Number(e.kcal) || 0), 0);
-  const tdeeNote = ctx.adaptiveTDEE.ready
-    ? `Dein berechneter echter Tagesverbrauch liegt bei ca. **${ctx.adaptiveTDEE.estimatedTdee} kcal/Tag** (${ctx.adaptiveTDEE.confidence}e Sicherheit).`
-    : 'Für eine echte TDEE-Schätzung fehlen noch ein paar getrackte Tage.';
-  return {
-    reply: [
-      `Readiness aktuell: **${ctx.readiness.score} (${ctx.readiness.label})**.`,
-      `Heute erfasst: **${kcalLogged} / ${curM.kcal} kcal** und **${protLogged} / ${curM.prot} g Protein**.`,
-      tdeeNote,
-      `Tipp: Sag mir konkret, was ich anpassen soll — z. B. *„Setze Protein auf 195 g“*, *„Deload an“*, *„Pause auf 150 s“* oder *„Logge 250 g Magerquark“*.`,
-    ].join('\n\n'),
-    actions,
-  };
-}
+/* ── Smart Local / Hermes Kelly Chat ───────────────────────────────────── */
 
 r.post('/:id/coach/chat', async (req, res) => {
   const user = getUser(req.params.id);
   if (!user) return res.status(404).json({ error: 'Profil nicht gefunden' });
   const message = String(req.body?.message || '').trim().slice(0, 2000);
   if (!message) throw new BadRequest('Nachricht darf nicht leer sein');
+
+  const priorHistory = listKellyMessages(user.id, 12);
+  appendKellyMessage(user.id, { role: 'user', content: message, source: 'user', actions: [], matchedDocs: [] });
+
   const ctx = buildCoachContextForUser(user);
+  const retrieved = retrieveRelevantContext(message);
+  const matchedDocs = retrieved.matchedDocs.map(({ filename, title }) => ({ filename, title }));
 
   const hermesUrl = process.env.HERMES_URL;
   const hermesKey = process.env.HERMES_API_KEY;
@@ -385,11 +328,25 @@ r.post('/:id/coach/chat', async (req, res) => {
       const compact = {
         readiness: ctx.readiness,
         macros: ctx.user.macros,
-        nutritionTodayTotals: ctx.nutritionToday.reduce((a, e) => ({ kcal: a.kcal + e.kcal, prot: a.prot + e.prot }), { kcal: 0, prot: 0 }),
+        nutritionTodayTotals: ctx.nutritionToday.reduce(
+          (a, e) => ({ kcal: a.kcal + e.kcal, prot: a.prot + e.prot, carb: a.carb + e.carb, fat: a.fat + e.fat }),
+          { kcal: 0, prot: 0, carb: 0, fat: 0 }
+        ),
         tdee: ctx.adaptiveTDEE,
+        dailyToday: ctx.dailyToday,
+        workoutFeedback: ctx.workoutFeedback,
         load: ctx.analytics?.load,
         recentRuns: ctx.recentActivities.slice(0, 5),
       };
+      const systemPrompt = [
+        retrieved.systemText || 'Du bist Kelly, ein evidenzbasierter deutscher Fitness-Coach. Antworte präzise, knapp, direkt und komplett ohne Emojis.',
+        `Aktuelle Live-Athletendaten (JSON): ${JSON.stringify(compact)}`,
+      ].join('\n\n');
+
+      const turns = priorHistory
+        .filter(m => m.role === 'user' || m.role === 'assistant')
+        .map(m => ({ role: m.role, content: m.content }));
+
       const sessionId = String(req.body?.sessionId || `training-app-u${user.id}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 20000);
@@ -404,7 +361,8 @@ r.post('/:id/coach/chat', async (req, res) => {
         body: JSON.stringify({
           model: process.env.HERMES_MODEL || 'kelly-mac',
           messages: [
-            { role: 'system', content: `Du bist ein evidenzbasierter deutscher Fitness-Coach. Antworte präzise, knapp und direkt. Kontext: ${JSON.stringify(compact)}` },
+            { role: 'system', content: systemPrompt },
+            ...turns,
             { role: 'user', content: message },
           ],
         }),
@@ -414,15 +372,35 @@ r.post('/:id/coach/chat', async (req, res) => {
         const data = await hr.json();
         const reply = data?.choices?.[0]?.message?.content;
         if (reply) {
-          const local = buildLocalCoachReply(message, ctx);
-          return res.json({ reply, actions: local.actions, source: 'hermes' });
+          const local = buildLocalKellyReply(message, ctx, retrieved);
+          const savedRow = appendKellyMessage(user.id, {
+            role: 'assistant',
+            content: reply,
+            source: 'hermes',
+            actions: local.actions,
+            matchedDocs,
+          });
+          return res.json({ reply, actions: local.actions, source: 'hermes', matchedDocs, message: savedRow });
         }
       }
-    } catch { /* fall through cleanly to local coach */ }
+    } catch { /* fall through cleanly to local Kelly */ }
   }
 
-  const local = buildLocalCoachReply(message, ctx);
-  res.json({ ...local, source: 'local' });
+  const local = buildLocalKellyReply(message, ctx, retrieved);
+  const savedRow = appendKellyMessage(user.id, {
+    role: 'assistant',
+    content: local.reply,
+    source: 'local',
+    actions: local.actions,
+    matchedDocs: local.matchedDocs,
+  });
+  res.json({
+    reply: local.reply,
+    actions: local.actions,
+    source: 'local',
+    matchedDocs: local.matchedDocs,
+    message: savedRow,
+  });
 });
 
 export default r;
