@@ -1,6 +1,8 @@
 /* Shared Kelly knowledge base & local fallback reply builder.
    Used by both the server (with optional retrieved context files) and client localApi. */
 
+import { PLAN_TEMPLATES } from './seed-data.js';
+
 export const DEFAULT_KELLY_KNOWLEDGE = [
   {
     filename: '00-persona.md',
@@ -426,6 +428,38 @@ export function buildLocalKellyReply(message, ctx = {}, retrievedContext = null)
       actions,
       matchedDocs: resolveMatchedDocs(raw, retrievedContext, '02-ernaehrung-makros.md'),
     };
+  }
+
+  // 5b) Training split / plan template switch (1-tap action)
+  const SPLIT_INTENTS = [
+    { re: /arnold/i, keys: ['arnold', 'arnold6'], label: 'Arnold-Split' },
+    { re: /push\s*\/?\s*pull|\bppl\b/i, keys: ['ppl', 'ppl6'], label: 'Push / Pull / Legs' },
+    { re: /oberk(ö|oe)rper.*unterk(ö|oe)rper|\bok\s*\/\s*uk\b/i, keys: ['upperLower'], label: 'Oberkörper / Unterkörper' },
+    { re: /ganzk(ö|oe)rper|full\s*body/i, keys: ['fullBody'], label: 'Ganzkörper' },
+    { re: /\bhome\b|k(ö|oe)rpergewicht|zuhause/i, keys: ['home'], label: 'Home / Körpergewicht' },
+  ];
+  const splitMatch = SPLIT_INTENTS.find(s => s.re.test(text));
+  if (splitMatch) {
+    const matchedTemplates = splitMatch.keys
+      .map(k => PLAN_TEMPLATES.find(t => t.key === k))
+      .filter(Boolean);
+    if (matchedTemplates.length > 0) {
+      for (const tpl of matchedTemplates) {
+        actions.push({
+          id: `act-tpl-${tpl.key}`,
+          kind: 'plan_template',
+          title: `Auf ${tpl.name} wechseln`,
+          summary: tpl.description,
+          payload: { template: tpl.key },
+        });
+      }
+      const names = matchedTemplates.map(t => t.name).join(' oder ');
+      return {
+        reply: `Ich habe dir die passende Vorlage für ${splitMatch.label} vorbereitet (${names}). Mit einem Tipp auf „Anwenden“ wird dein Trainingsplan inklusive Wochenplan direkt umgestellt.`,
+        actions,
+        matchedDocs: resolveMatchedDocs(raw, retrievedContext, '01-krafttraining.md'),
+      };
+    }
   }
 
   // 6) Knowledge-based answers combined with live athlete context

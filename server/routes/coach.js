@@ -4,14 +4,16 @@
 import { Router } from 'express';
 import {
   appendKellyMessage, clearKellyMessages, db, getDailyCheckin, getHabitsMap, getPlan,
-  getRecentWorkoutFeedback, getSetLogs, getUser, getWeek, listKellyMessages, todayISO,
+  getRecentWorkoutFeedback, getSetLogs, getUser, getWeek, listKellyMessages,
+  setPlan, setPlanDefaults, setWeek, todayISO, tx,
 } from '../db.js';
 import { createApiToken, listApiTokens, revokeApiToken } from '../auth.js';
 import { listContextDocs, readContextDoc, retrieveRelevantContext, saveContextDoc } from '../kelly-context.js';
 import { buildAnalytics } from '../../shared/report.js';
 import { computeAdaptiveTDEE, computeAthleteInsight, computeReadiness } from '../../shared/intelligence.js';
 import { buildLocalKellyReply } from '../../shared/kelly.js';
-import { BadRequest, macros as validateMacros, sanitizePrefs, weekSchedule } from '../../shared/validate.js';
+import { PLAN_TEMPLATES } from '../../shared/seed-data.js';
+import { BadRequest, macros as validateMacros, planDays, sanitizePrefs, weekSchedule } from '../../shared/validate.js';
 import { weekStart } from '../../shared/analytics.js';
 import { publicUser } from './users.js';
 
@@ -135,7 +137,53 @@ r.delete('/:id/tokens/:tokenId', (req, res) => {
 
 /* ── Draft-then-Approve Proposals ──────────────────────────────────────── */
 
-const ALLOWED_KINDS = ['macros_update', 'prefs_update', 'deload_toggle', 'add_nutrition', 'week_update', 'note'];
+const ALLOWED_KINDS = [
+  'macros_update', 'prefs_update', 'deload_toggle', 'add_nutrition', 'week_update', 'plan_template', 'plan_update', 'note',
+];
+
+const WEEKDAY_NAMES_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const WEEKDAY_ABBR_DE = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+
+export function extractHermesActions(rawReply) {
+  const actions = [];
+  let idx = 0;
+  const cleanReply = String(rawReply || '')
+    .replace(/\[\[ACTION:\s*(\{[\s\S]*?\})\s*\]\]/g, (_, jsonStr) => {
+      try {
+        const parsed = JSON.parse(jsonStr);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+        const kind = String(parsed.kind || '').trim();
+        if (!ALLOWED_KINDS.includes(kind)) return '';
+        const title = String(parsed.title || '').trim().slice(0, 80);
+        if (!title) return '';
+        const payload = parsed.payload;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+        if (kind === 'plan_template') {
+          if (!PLAN_TEMPLATES.some(t => t.key === payload.template)) return '';
+        } else if (kind === 'plan_update') {
+          try {
+            planDays(payload.days);
+          } catch {
+            return '';
+          }
+        }
+        const summary = parsed.summary ? String(parsed.summary).trim().slice(0, 160) : '';
+        actions.push({
+          id: `hermes-${kind}-${idx++}`,
+          kind,
+          title,
+          summary,
+          payload,
+        });
+      } catch {
+        // Ignore malformed action blocks while still stripping them from reply text
+      }
+      return '';
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanReply, actions };
+}
 
 r.get('/:id/proposals', (req, res) => {
   const user = getUser(req.params.id);
@@ -211,6 +259,37 @@ function applyActionPayload(user, kind, payload = {}) {
                              ON CONFLICT(user_id, dow) DO UPDATE SET day_id = excluded.day_id`);
     for (const w of valid) stmt.run(user.id, w.dow, w.id);
     return { applied: 'week', week: valid };
+  }
+  if (kind === 'plan_template') {
+    const tpl = PLAN_TEMPLATES.find(t => t.key === payload.template);
+    if (!tpl) throw new BadRequest('Unbekannte Trainingsplan-Vorlage');
+    tx(() => {
+      setPlan(user.id, tpl.days);
+      setPlanDefaults(user.id, tpl.days);
+      setWeek(user.id, tpl.week);
+      db.prepare('UPDATE users SET subtitle = ? WHERE id = ?').run(tpl.subtitle, user.id);
+    });
+    return { applied: 'plan_template', template: tpl.key, name: tpl.name, subtitle: tpl.subtitle };
+  }
+  if (kind === 'plan_update') {
+    const days = planDays(payload.days);
+    tx(() => {
+      setPlan(user.id, days);
+      const ids = days.map(d => d.id);
+      if (Array.isArray(payload.week) && payload.week.length === 7) {
+        const validWeek = weekSchedule(payload.week, ids);
+        setWeek(user.id, validWeek);
+      } else {
+        const idSet = new Set(ids);
+        const week = getWeek(user.id);
+        const repaired = week.filter(w => !idSet.has(w.id) && w.id !== 'cardio' && w.id !== 'rest');
+        if (repaired.length) setWeek(user.id, repaired.map(w => ({ dow: w.dow, id: 'rest' })));
+      }
+      if (typeof payload.subtitle === 'string' && payload.subtitle.trim()) {
+        db.prepare('UPDATE users SET subtitle = ? WHERE id = ?').run(payload.subtitle.trim().slice(0, 60), user.id);
+      }
+    });
+    return { applied: 'plan_update', days: days.length };
   }
   return { applied: 'note' };
 }
@@ -325,7 +404,57 @@ r.post('/:id/coach/chat', async (req, res) => {
   const hermesKey = process.env.HERMES_API_KEY;
   if (hermesUrl && hermesKey) {
     try {
+      const todayDow = new Date(`${ctx.today}T12:00:00Z`).getUTCDay();
+      const planById = new Map((ctx.plan || []).map(d => [d.id, d]));
+      const dayNameForId = id => {
+        if (id === 'rest') return 'Ruhetag';
+        if (id === 'cardio') return 'Cardio / Ausdauer';
+        return planById.get(id)?.name || id;
+      };
+      const todayEntry = (ctx.week || []).find(w => w.dow === todayDow);
+      const todayScheduled = todayEntry
+        ? { dow: todayEntry.dow, weekday: WEEKDAY_NAMES_DE[todayDow], id: todayEntry.id, name: dayNameForId(todayEntry.id) }
+        : null;
       const compact = {
+        today: ctx.today,
+        todayWeekday: WEEKDAY_NAMES_DE[todayDow],
+        todayScheduled,
+        user: {
+          name: ctx.user.name,
+          subtitle: ctx.user.subtitle,
+          startWeight: ctx.user.startWeight,
+          goalWeight: ctx.user.goalWeight,
+        },
+        plan: (ctx.plan || []).map(d => ({
+          id: d.id,
+          name: d.name,
+          abbr: d.abbr,
+          focus: d.focus,
+          exercises: (d.exercises || []).map(e => ({
+            id: e.id,
+            name: e.name,
+            sets: e.sets,
+            reps: e.reps,
+            muscle: e.muscle,
+          })),
+        })),
+        week: (ctx.week || []).map(w => ({
+          dow: w.dow,
+          day: WEEKDAY_ABBR_DE[w.dow] || String(w.dow),
+          id: w.id,
+          name: dayNameForId(w.id),
+        })),
+        availableTemplates: PLAN_TEMPLATES.map(t => ({
+          key: t.key,
+          name: t.name,
+          subtitle: t.subtitle,
+          description: t.description,
+        })),
+        pendingProposals: (ctx.pendingProposals || []).map(p => ({
+          id: p.id,
+          kind: p.kind,
+          title: p.title,
+        })),
         readiness: ctx.readiness,
         macros: ctx.user.macros,
         nutritionTodayTotals: ctx.nutritionToday.reduce(
@@ -340,6 +469,14 @@ r.post('/:id/coach/chat', async (req, res) => {
       };
       const systemPrompt = [
         retrieved.systemText || 'Du bist Kelly, ein evidenzbasierter deutscher Fitness-Coach. Antworte präzise, knapp, direkt und komplett ohne Emojis.',
+        [
+          'KONTEXT (fit.synotix.de): Du antwortest hier direkt innerhalb der Fitness-App des Athleten.',
+          'Alle aktuellen Live-Trainingsdaten (heutiges Training, vollständiger Trainingsplan inkl. Übungen, Wochenplan, verfügbare Vorlagen, offene Vorschläge, Makros, Readiness, Check-in, TDEE, Workout-Feedback, Load und letzte Läufe) liegen dir unten im JSON vollständig vor. Behaupte niemals, dass du keinen Zugriff auf die Trainingsdaten, den Plan oder Termine hättest.',
+          'Wenn der Nutzer eine konkrete Änderung an Plan, Wochenplan, Makros, Einstellungen, Deload oder eine schnelle Mahlzeit wünscht, kannst du ganz am Ende deiner Antwort einen oder mehrere 1-Tap-Aktions-Buttons im exakt folgenden Format anhängen:',
+          '[[ACTION:{"title":"Kurzer Titel","summary":"Kurze Beschreibung","kind":"<kind>","payload":{...}}]]',
+          'Erlaubte kinds: plan_template (bevorzugt für Standard-Splits mit {"template":"<key>"} aus availableTemplates, z. B. arnold, arnold6, ppl, ppl6, upperLower, fullBody, lowerUpper, home), plan_update ({"days":[...],"week":[...],"subtitle":"..."}), week_update ({"week":[{"dow":1,"id":"..."}, ...]} mit allen 7 Tagen 0..6), macros_update ({"kcal":...,"prot":...,"carb":...,"fat":...}), prefs_update, deload_toggle ({"enabled":true|false}), add_nutrition ({"label":"...","kcal":...,"prot":...,"carb":...,"fat":...,"grams":...}), note.',
+          'Für Standard-Splits wie Arnold-Split bevorzuge plan_template statt plan_update. Schreibe die JSON-Blöcke valide in einer Zeile ohne Markdown-Codefences und erwähne die [[ACTION:...]]-Syntax nicht im Fließtext.',
+        ].join('\n'),
         `Aktuelle Live-Athletendaten (JSON): ${JSON.stringify(compact)}`,
       ].join('\n\n');
 
@@ -347,9 +484,9 @@ r.post('/:id/coach/chat', async (req, res) => {
         .filter(m => m.role === 'user' || m.role === 'assistant')
         .map(m => ({ role: m.role, content: m.content }));
 
-      const sessionId = String(req.body?.sessionId || `training-app-u${user.id}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+      const sessionId = String(req.body?.sessionId || `training-app-v2-u${user.id}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 20000);
+      const t = setTimeout(() => ctrl.abort(), 45000);
       const hr = await fetch(`${hermesUrl.replace(/\/$/, '')}/v1/chat/completions`, {
         method: 'POST',
         signal: ctrl.signal,
@@ -370,17 +507,27 @@ r.post('/:id/coach/chat', async (req, res) => {
       clearTimeout(t);
       if (hr.ok) {
         const data = await hr.json();
-        const reply = data?.choices?.[0]?.message?.content;
-        if (reply) {
+        const rawReply = data?.choices?.[0]?.message?.content;
+        if (rawReply) {
+          const { cleanReply, actions: hermesActions } = extractHermesActions(rawReply);
+          const reply = cleanReply || rawReply;
           const local = buildLocalKellyReply(message, ctx, retrieved);
+          const seenKeys = new Set();
+          const actions = [];
+          for (const a of [...hermesActions, ...(local.actions || [])]) {
+            const key = `${a.kind}:${a.payload?.template || ''}`;
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            actions.push(a);
+          }
           const savedRow = appendKellyMessage(user.id, {
             role: 'assistant',
             content: reply,
             source: 'hermes',
-            actions: local.actions,
+            actions,
             matchedDocs,
           });
-          return res.json({ reply, actions: local.actions, source: 'hermes', matchedDocs, message: savedRow });
+          return res.json({ reply, actions, source: 'hermes', matchedDocs, message: savedRow });
         }
       }
     } catch { /* fall through cleanly to local Kelly */ }
