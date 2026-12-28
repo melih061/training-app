@@ -64,6 +64,12 @@ if (allowedOrigins.length > 0) {
 app.use(express.json({ limit: '10mb' }));
 app.use(attachUser);
 
+app.get('/api/health', (req, res) => res.json({
+  ok: true,
+  db: getDbInfo(),
+  appDomain: process.env.APP_DOMAIN || null,
+}));
+
 app.use('/api/auth', authRouter);
 
 /* Authentication is not authorisation: every path carrying a profile id has to
@@ -80,12 +86,6 @@ app.use('/api', requireAuth, foodsRouter);
 for (const router of [stateRouter, planRouter, logsRouter, weightsRouter, nutritionRouter, habitsRouter, sessionsRouter, statsRouter, analyticsRouter, transferRouter, activitiesRouter, coachRouter, dailyRouter]) {
   app.use('/api/users', requireAuth, router);
 }
-
-app.get('/api/health', (req, res) => res.json({
-  ok: true,
-  db: getDbInfo(),
-  appDomain: process.env.APP_DOMAIN || null,
-}));
 
 /* unknown API paths must not fall through to the SPA fallback below */
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpunkt nicht gefunden' }));
