@@ -1,5 +1,5 @@
 # node:sqlite is built in from Node 22.5 — no native module to compile.
-FROM node:22-alpine AS build
+FROM node:22-slim AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
