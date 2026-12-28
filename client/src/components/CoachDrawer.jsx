@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { IconSend, IconX } from './Icons.jsx';
 
@@ -16,6 +16,16 @@ export default function CoachDrawer({
 }) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.min(el.scrollHeight, 140);
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = el.scrollHeight > 140 ? 'auto' : 'hidden';
+  }, [input, open]);
   const [messages, setMessages] = useState(() => [
     {
       role: 'coach',
@@ -138,15 +148,23 @@ export default function CoachDrawer({
 
         <form
           className="sheet-foot"
-          style={{ alignItems: 'center' }}
+          style={{ alignItems: 'flex-end' }}
           onSubmit={e => { e.preventDefault(); sendMessage(); }}
         >
-          <input
-            className="field-input"
-            style={{ flex: 1 }}
+          <textarea
+            ref={inputRef}
+            rows={1}
+            className="field-input coach-textarea"
             placeholder="Anweisung an Coach / Hermes…"
             value={input}
             onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing
+                && window.matchMedia?.('(pointer: fine)')?.matches) {
+                e.preventDefault();
+                sendMessage();
+              }
+            }}
             aria-label="Nachricht an Coach"
           />
           <button

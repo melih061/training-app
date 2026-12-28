@@ -3614,6 +3614,7 @@ button.period-row:hover{border-color:var(--acc)}
   color:var(--acc-ink);
   border-bottom-right-radius:5px;
   font-weight:500;
+  white-space:pre-wrap;
   box-shadow:var(--sh-cta);
 }
 .kelly-bubble.coach{
@@ -3771,19 +3772,34 @@ button.period-row:hover{border-color:var(--acc)}
 .kelly-chips-scroll::-webkit-scrollbar{display:none}
 .kelly-input-row{
   display:flex;
-  align-items:center;
+  align-items:flex-end;
   gap:8px;
 }
 .kelly-input{
   flex:1;
   min-width:0;
   min-height:44px;
-  padding:0 14px;
-  border-radius:var(--r-pill);
+  max-height:160px;
+  padding:10px 14px;
+  border-radius:22px;
   background:var(--s-2);
   border:1px solid var(--line-input);
   color:var(--ink-1);
+  font-family:inherit;
   font-size:16px;
+  line-height:1.4;
+  resize:none;
+  overflow-y:hidden;
+}
+.coach-textarea{
+  flex:1;
+  min-height:42px;
+  max-height:140px;
+  padding:9px 12px;
+  line-height:1.4;
+  font-family:inherit;
+  resize:none;
+  overflow-y:hidden;
 }
 .kelly-input::placeholder{color:var(--ink-3)}
 .kelly-send-btn{

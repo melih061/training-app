@@ -194,6 +194,15 @@ export default function Kelly({
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, sending]);
 
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.min(el.scrollHeight, 160);
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
+  }, [input]);
+
   async function handleOpenDoc(filename) {
     if (!filename) return;
     setCtxOpen(true);
@@ -675,13 +684,20 @@ export default function Kelly({
             handleSend();
           }}
         >
-          <input
+          <textarea
             ref={inputRef}
-            type="text"
+            rows={1}
             className="kelly-input"
             placeholder="Nachricht an Kelly…"
             value={input}
             onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing
+                && window.matchMedia?.('(pointer: fine)')?.matches) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
             aria-label="Nachricht an Kelly"
           />
           <button
